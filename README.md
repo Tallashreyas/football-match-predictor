@@ -1,597 +1,119 @@
-# ⚽ Football Match Outcome Predictor
+# Team news and football forecasts
+
+Does the news before a football match make forecasts better? This project reads the Guardian's weekly
+Premier League "predicted line-ups" articles with a small local LLM, turns them into lists of missing
+players, scores each team's absences by how much those players have been playing (the **Absence
+Impact Score**), and tests what that adds to a statistics model and to the bookmakers' odds.
+
+Everything is evaluated walk-forward by season (a model never sees the season it predicts), with strict
+rules that keep information from after kickoff out of every feature.
+
+![Pipeline](assets/pipeline.png)
+
+## What it finds
+
+| Question | Answer |
+|---|---|
+| Can a small local LLM read the team news? | Yes: F1 **0.985** against 313 hand-labelled names (prompt v1: 0.580). On this templated text a rule-based parser is perfect too. |
+| Is the LLM needed? | Only for less structured text: on the same news rewritten without field labels, the rules find **no** absences while the 3B LLM still finds about **90%** of them, but often gets their status wrong (status F1 0.49 to 0.56). The 7B model (qwen2.5:7b) reaches F1 **0.88** (0.98 on names alone) and no longer lists substitutes as missing, at about 3× the time per block. See `results/extraction_robustness.csv`. |
+| Does the betting market react to the absences? | Yes: the Absence Impact Score gap correlates **r = 0.19** (95% CI 0.12 to 0.26) with how the odds move from the pre-match to the closing price, in every season. Raw absence counts: r = 0.10. |
+| Does team news improve forecasts of the results? | Not detectably: adding it to the statistics model or to the bookmakers' odds changes the ranked probability score (RPS) by less than 0.001 on 864 test matches. |
+| How good is the statistics model? | RPS 0.2037 on 1,495 walk-forward test matches, 0.006 behind the bookmakers' pre-match odds (0.1973). |
 
-<p align="center">
+Main result files: `results/news_market_signal.csv`, `results/news_eval_summary.csv`,
+`results/ablation_table.csv`, `results/extraction_eval.csv`, `results/walk_forward_summary.csv`.
 
-![Python](https://img.shields.io/badge/Python-3.11+-blue?style=for-the-badge&logo=python)
-![PyTorch](https://img.shields.io/badge/PyTorch-Neural%20Network-red?style=for-the-badge&logo=pytorch)
-![FastAPI](https://img.shields.io/badge/FastAPI-Backend-green?style=for-the-badge&logo=fastapi)
-![HTML](https://img.shields.io/badge/Frontend-HTML%20CSS%20JS-orange?style=for-the-badge&logo=html5)
-![scikit-learn](https://img.shields.io/badge/scikit--learn-Feature%20Scaling-orange?style=for-the-badge&logo=scikitlearn)
+## The web app
 
-</p>
+![The web app](assets/app_view.png)
 
-<p align="center">
+For every match with team news from 2023-24 to 2025-26 the app shows the forecast with and without
+the team news next to the bookmakers' odds, the missing players on a pitch (shirt size = share of
+recent minutes), what drives the forecast (exact SHAP values) and a three-sentence match brief written
+by the local LLM from those facts only. Before a brief is shown it is checked against the facts: every
+name and number, the favourite, which percentage belongs to which team, and who is missing or doubtful;
+if a draft fails, the app shows a template brief and says why. Every past forecast shown is out-of-sample.
 
-A machine learning-powered web application that predicts the outcome of English Premier League football matches using historical match statistics, feature engineering, and a PyTorch neural network.
+The **Upcoming round** tab downloads this season's results and player data, fetches the latest
+Guardian team news and forecasts each fixture with the final model (`models/final_model.json`).
 
-</p>
+## Quick start (Windows)
 
----
+1. Install Python 3.11+ and the packages: `pip install -r requirements.txt`
+2. Install [Ollama](https://ollama.com) and the model: `ollama pull qwen2.5:3b`
+   (optional: `ollama pull qwen2.5:7b`, which the app then uses for the match briefs)
+3. Get a free [Guardian Open Platform](https://open-platform.theguardian.com/access/) key and put it in a
+   file called `.env` in the project folder: `GUARDIAN_API_KEY=your-key`
+4. Run the one-click scripts in this order:
 
-## 📖 Table of Contents
+| Script | What it does | Main outputs |
+|---|---|---|
+| `run_pipeline.bat` | Statistics features, course benchmark models, leakage check, playing-style vectors, walk-forward evaluation | `results/walk_forward_*.csv`, `results/leakage_check.csv` |
+| `collect_data.bat` | Downloads team news and FPL player data, links news to fixtures, Absence Impact Scores | `data/processed/team_news_*.csv` |
+| `run_llm.bat` | Extracts absences with the local LLM (resumable) | `data/processed/team_news_llm.csv` |
+| `run_news_eval.bat` | Tests 1 and 2, extraction accuracy, SHAP values, calibration, final model | `results/news_*.csv`, `models/final_model.json`, `assets/*.png` |
+| `run_app.bat` | Starts the web app at http://127.0.0.1:8000 (API docs at `/docs`) | |
+| `update_upcoming.bat` | Prepares the upcoming round for the app | `data/live/upcoming.json` |
 
-- Overview
-- Features
-- Project Preview
-- Web Interface
-- Model Pipeline
-- Model Architecture
-- Project Structure
-- Feature Engineering
-- Training Results
-- REST API
-- Installation
-- Usage
-- Technologies Used
-- Future Improvements
-- Author
+Optional: `run_extraction_experiments.bat` runs the extraction experiments (free-text robustness,
+qwen2.5:3b vs 7b, agreement between two sets of labels) and writes `results/extraction_robustness.csv`
+and `results/label_agreement.csv`. The model-size comparison needs `ollama pull qwen2.5:7b` (about
+15 s per block on a 4 GB laptop GPU). The scripts write their logs to `logs/`.
+`write_briefs.bat` writes and checks the LLM match briefs for 30 matches and the latest round, so the
+app shows them at once (`results/brief_checks.csv`).
 
----
+On Linux or macOS, run the `python src/...` commands listed inside each `.bat` file, in the same order.
+All settings, including the random seed, are in `config.yaml`.
 
-# 📌 Overview
+Replay a past weekend through the live pipeline and check it against the evaluation (no downloads):
+`python src/live.py --as-of 2026-02-21 --check`
 
-Predicting football match outcomes is a challenging machine learning task due to the dynamic nature of team performance, home advantage, player form, and historical statistics.
+## How the evaluation stays honest
 
-This project builds an end-to-end prediction system that combines:
+- **Walk-forward by season:** each season from 2022-23 is predicted by a model trained only on earlier
+  seasons; hyperparameters are chosen on the last training season.
+- **Leakage test:** `src/check_leakage.py` changes everything that happens after a match and checks that
+  none of its features move; deliberate "canary" leaks confirm the test catches them.
+- **Team-news timing:** an article counts only if it was first published *and* last modified before
+  kickoff (264 of 2,390 team blocks fail this and are dropped).
+- **Benchmarks:** bookmaker odds (margin removed), Elo and a Dixon–Coles goals model.
+- **Paired bootstrap intervals** (2,000 resamples) for every comparison.
 
-- Historical Premier League match data
-- Feature engineering using recent team performance
-- Data preprocessing with StandardScaler
-- A PyTorch feedforward neural network
-- FastAPI backend
-- Interactive HTML/CSS/JavaScript frontend
+## Project layout
 
-The application predicts one of three possible outcomes:
+| Area | Files |
+|---|---|
+| Statistics features and evaluation | `src/match_table.py`, `src/feature_utils.py`, `src/tactical_profiler.py`, `src/ratings.py`, `src/metrics.py`, `src/evaluate_walk_forward.py`, `src/check_leakage.py`, `src/style_vectors.py` |
+| Team news | `src/collect_news.py`, `src/match_news.py` (rule parser), `src/llm_extract.py` (LLM), `src/extraction_eval.py`, `src/robustness_eval.py` |
+| Player importance | `src/collect_players.py`, `src/absence_impact.py` |
+| News tests and explanations | `src/evaluate_news.py`, `src/explain_model.py` |
+| App | `api/app.py`, `src/app_service.py`, `src/match_brief.py`, `src/live.py`, `web/` |
+| Course benchmarks (fixed split; kept for reference) | `src/train_classical_models.py`, `src/train_boosting_models.py`, `src/train_cnn_autoencoder.py`, `src/train_lstm_stacking.py`, `src/dataset_temporal.py`, `src/feature_engineering_tactical.py` |
+| Settings and labels | `config.yaml`, `data/labels/team_news_label_sheet.csv` |
 
-- 🟢 Home Win
-- 🟡 Draw
-- 🔴 Away Win
+## Limitations
 
-along with the probability of each outcome.
+- One league, one news source and about 1,050 matches with team news, so small effects are hard to detect.
+- The Guardian's team news follows a fixed template, where rules are perfect. On free text the 3B LLM mixes up statuses and lists substitutes as missing; qwen2.5:7b fixes most of that but still gets about one status in ten wrong, and models larger than 7B are untested.
+- The gold-standard labels were first written with an AI assistant; the author is re-labelling them independently (`data/labels/`).
+- Predicted line-ups miss late fitness tests and rotation; the doubtful weight (0.5) and the 10-match window were not tuned.
 
----
+## Data sources and licences
 
-# ✨ Features
+Results and odds from [football-data.co.uk](https://www.football-data.co.uk); team news from the
+[Guardian Open Platform](https://open-platform.theguardian.com) (article text is kept locally and not
+redistributed); player data from [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League).
+Kits in the app are simple illustrations in club colours, not official designs.
 
-- ⚽ Predict Premier League match outcomes
-- 🧠 PyTorch Neural Network classifier
-- 📊 Feature engineering from historical match statistics
-- 📈 Probability distribution for all three outcomes
-- 🌐 FastAPI backend REST API
-- 💻 Interactive web interface
-- 📁 Modular project structure
-- 🚀 Easy local deployment
+## Use of AI tools
 
-- ---
+This project was developed with help from an AI assistant (Claude, by Anthropic) for code, analysis and
+writing; the report describes how. The local LLM inside the method (qwen2.5:3b) is a separate component.
 
-# 📸 Project Preview
+## Author
 
-## 🏠 Home Page
+**Talla Shreyas**, Engineering Science undergraduate, IIT Hyderabad
 
-The application provides a clean and intuitive interface for selecting two Premier League teams and predicting the match outcome.
+## License
 
-<p align="center">
-<img src="assets/home.png" width="900">
-</p>
-
----
-
-## ⚽ Match Prediction
-
-Select the **Home Team** and **Away Team**, then click **Predict Match** to generate the prediction.
-
-<p align="center">
-<img src="assets/predictor.png" width="900">
-</p>
-
----
-
-## 📊 Prediction Result
-
-The model predicts one of three possible outcomes and provides confidence scores for each class.
-
-<p align="center">
-<img src="assets/result.png" width="900">
-</p>
-
-Example Output
-
-| Outcome | Probability |
-|----------|------------:|
-| 🟢 Home Win | 64.8% |
-| 🟡 Draw | 21.3% |
-| 🔴 Away Win | 13.9% |
-
-The interface also displays a comparison of both teams using their historical statistics, allowing users to understand the reasoning behind the prediction.
-
-
-
-# 🌐 Web Interface
-
-The frontend is built using **HTML**, **CSS**, and **JavaScript**, while predictions are served through a **FastAPI** backend.
-
-### Main Features
-
-- Modern responsive interface
-- Team selection using dropdown menus
-- Real-time prediction requests
-- Probability visualization
-- Team statistics comparison
-- Clean card-based layout
-- Error handling for invalid selections
-
-
-
-## 🖥️ Application Workflow
-
-```text
-User selects Home Team
-            │
-            ▼
-User selects Away Team
-            │
-            ▼
-Click Predict
-            │
-            ▼
-FastAPI receives request
-            │
-            ▼
-Model loads saved scaler
-            │
-            ▼
-Features are generated
-            │
-            ▼
-PyTorch model predicts outcome
-            │
-            ▼
-Probabilities returned to frontend
-            │
-            ▼
-Prediction displayed to user
-
----
-
-
-# 🧠 Machine Learning Pipeline
-
-This project follows a complete end-to-end machine learning workflow, beginning with historical Premier League match data and ending with real-time match outcome predictions through a web application.
-
-<p align="center">
-<img src="assets/pipeline.png" width="900">
-</p>
-
-The prediction workflow consists of the following stages:
-
-1. Historical match data collection
-2. Data cleaning and preprocessing
-3. Feature engineering
-4. Feature scaling
-5. Neural network training
-6. Model evaluation
-7. Model serialization
-8. Real-time prediction through FastAPI
-
----
-
-# 🏗️ Model Architecture
-
-The prediction model is implemented using **PyTorch** as a fully connected feedforward neural network.
-
-<p align="center">
-<img src="assets/architecture.png" width="900">
-</p>
-
-### Network Architecture
-
-```text
-Input Features
-      │
-      ▼
-Linear Layer
-      │
-      ▼
-ReLU Activation
-      │
-      ▼
-Dropout
-      │
-      ▼
-Linear Layer
-      │
-      ▼
-ReLU Activation
-      │
-      ▼
-Output Layer
-      │
-      ▼
-Softmax Probabilities
-```
-
-The model outputs probabilities for the three possible match outcomes:
-
-- 🟢 Home Win
-- 🟡 Draw
-- 🔴 Away Win
-
----
-
-# ⚙️ Prediction Pipeline
-
-Every prediction follows the same sequence:
-
-```text
-User Input
-     │
-     ▼
-Team Statistics Generated
-     │
-     ▼
-Feature Vector Created
-     │
-     ▼
-StandardScaler Transformation
-     │
-     ▼
-PyTorch Neural Network
-     │
-     ▼
-Probability Calculation
-     │
-     ▼
-Predicted Match Outcome
-```
-
-This ensures that the preprocessing performed during inference is identical to the preprocessing used during training.
-
----
-
-# 📊 Feature Engineering
-
-Rather than directly feeding raw match data into the neural network, the project generates meaningful statistical features representing each team's recent performance.
-
-### Engineered Features
-
-| Feature | Description |
-|----------|-------------|
-| Win Rate | Percentage of matches won |
-| Draw Rate | Percentage of drawn matches |
-| Loss Rate | Percentage of matches lost |
-| Average Goals Scored | Mean goals scored over recent matches |
-| Average Goals Conceded | Mean goals conceded |
-| Goal Difference | Goals scored − goals conceded |
-| Average Shots | Average shots per game |
-| Shots on Target | Average shots on target |
-| Home Form | Recent performance at home |
-| Away Form | Recent away performance |
-| Points per Match | Average league points earned |
-| Last N Match Form | Rolling form from recent fixtures |
-
-These engineered features provide significantly more predictive information than raw historical match records.
-
----
-
-# 🗂️ Data Flow
-
-```text
-Historical Match Data
-          │
-          ▼
-Data Cleaning
-          │
-          ▼
-Feature Engineering
-          │
-          ▼
-Training Dataset
-          │
-          ▼
-Feature Scaling
-          │
-          ▼
-Neural Network Training
-          │
-          ▼
-Saved Model (.pth)
-          │
-          ▼
-Prediction API
-          │
-          ▼
-Frontend
-```
-
----
-
-# 💾 Saved Model
-
-After training, the project stores:
-
-- Trained PyTorch model (`.pth`)
-- StandardScaler
-- Label encoder
-- Feature configuration
-
-These saved artifacts allow predictions to be performed instantly without retraining the model.
-
----
----
-
-# 📂 Project Structure
-
-The project follows a modular architecture that separates data processing, model training, backend services, and the web interface.
-
-```text
-football-match-predictor/
-│
-├── api/                # FastAPI backend
-├── data/               # Historical datasets
-├── models/             # Saved model & scaler
-├── notebooks/          # Exploratory data analysis
-├── src/                # Training & prediction modules
-├── web/                # Frontend (HTML/CSS/JS)
-├── assets/             # Images used in README
-├── requirements.txt
-└── README.md
-```
-
-### Folder Description
-
-| Folder | Description |
-|---------|-------------|
-| **api/** | FastAPI backend exposing prediction endpoints |
-| **src/** | Feature engineering, model training, prediction, and utility modules |
-| **data/** | Raw and processed Premier League datasets |
-| **models/** | Saved PyTorch model, scaler, and label encoder |
-| **notebooks/** | Data exploration, visualization, and experimentation |
-| **web/** | Frontend built with HTML, CSS, and JavaScript |
-| **assets/** | README images, diagrams, and screenshots |
-
----
-
-#  Model Evaluation
-
-The trained neural network is evaluated on a held-out test dataset to measure its ability to generalize to unseen matches.
-
-The project evaluates predictions using standard machine learning metrics such as:
-
-- Accuracy
-- Precision
-- Recall
-- F1 Score
-
-These metrics can be generated after training to assess the effectiveness of the feature engineering and neural network architecture.
-
-> **Note:** This repository focuses on providing an end-to-end prediction system, including data preprocessing, model training, API development, and an interactive web interface.
-
-# ⚡ REST API
-
-Predictions are served through a FastAPI backend.
-
-## Predict Match
-
-**Endpoint**
-
-```http
-POST /predict
-```
-
-### Request
-
-```json
-{
-    "home_team": "Arsenal",
-    "away_team": "Chelsea"
-}
-```
-
-### Response
-
-```json
-{
-    "prediction": "Home Win",
-    "probabilities": {
-        "Home Win": 0.648,
-        "Draw": 0.213,
-        "Away Win": 0.139
-    }
-}
-```
-
----
-
-## Interactive API Documentation
-
-FastAPI automatically generates Swagger documentation.
-
-<p align="center">
-<img src="assets/api.png" width="900">
-</p>
-
-After starting the backend, visit:
-
-```text
-http://localhost:8000/docs
-```
-
-to test the API directly from your browser.
-
----
-
-# 🔄 End-to-End Prediction Flow
-
-```text
-Frontend
-    │
-    ▼
-FastAPI Backend
-    │
-    ▼
-Generate Features
-    │
-    ▼
-Load StandardScaler
-    │
-    ▼
-Transform Features
-    │
-    ▼
-Load PyTorch Model
-    │
-    ▼
-Predict Outcome
-    │
-    ▼
-Return JSON Response
-    │
-    ▼
-Display Prediction
-```
-
----
----
-
-# 🚀 Installation
-
-Clone the repository
-
-```bash
-git clone https://github.com/Tallashreyas/football-match-predictor.git
-cd football-match-predictor
-```
-
-Create a virtual environment
-
-```bash
-python -m venv .venv
-```
-
-Activate it
-
-### Windows
-
-```bash
-.venv\Scripts\activate
-```
-
-### Linux / macOS
-
-```bash
-source .venv/bin/activate
-```
-
-Install the required dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
----
-
-# ▶️ Running the Project
-
-## Start the FastAPI backend
-
-```bash
-cd api
-uvicorn app:app --reload
-```
-
-The backend will be available at
-
-```text
-http://localhost:8000
-```
-
-Interactive API documentation
-
-```text
-http://localhost:8000/docs
-```
-
----
-
-## Start the Frontend
-
-Open
-
-```text
-web/index.html
-```
-
-in your browser.
-
-Alternatively, serve it using a local HTTP server.
-
----
-
-# 💻 Technologies Used
-
-| Category | Technology |
-|----------|------------|
-| Programming Language | Python |
-| Machine Learning | PyTorch |
-| Backend | FastAPI |
-| Frontend | HTML, CSS, JavaScript |
-| Data Processing | NumPy, Pandas |
-| Feature Scaling | scikit-learn |
-| Visualization | Matplotlib |
-| API Testing | Swagger UI |
-| Version Control | Git & GitHub |
-
----
-
-# 🚀 Future Improvements
-
-There are several opportunities to extend this project:
-
-- Support additional football leagues
-- Integrate live football APIs for real-time data
-- Include player injuries and squad availability
-- Add expected goals (xG) and possession-based features
-- Improve prediction explainability using SHAP or feature importance analysis
-- Train deeper neural network architectures
-- Dockerize the application
-- Deploy the project online using Render or Railway
-- Add user authentication and prediction history
-- Compare multiple machine learning models (Random Forest, XGBoost, LightGBM)
-
----
-
-# 🤝 Contributing
-
-Contributions, feature suggestions, and bug reports are welcome.
-
-If you have ideas for improving the project, feel free to fork the repository and submit a pull request.
-
----
-
-# 📄 License
-
-This project is licensed under the MIT License.
-
----
-
-# 👨‍💻 Author
-
-**Talla Shreyas**
-
-Engineering Science Undergraduate • IIT Hyderabad
-
-Passionate about Machine Learning, Artificial Intelligence, Backend Development, and Building Real-World AI Applications.
-
-If you found this project helpful, consider giving it a ⭐ on GitHub!
-
----
+MIT

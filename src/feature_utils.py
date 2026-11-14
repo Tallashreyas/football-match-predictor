@@ -1,5 +1,8 @@
 from collections import defaultdict
-LAST_N_MATCHES = 5
+from config import FORM_WINDOW
+
+# number of recent matches used for form features (set in config.yaml)
+LAST_N_MATCHES = FORM_WINDOW
 
 def get_team_stats(history):
     recent = history[-LAST_N_MATCHES:]
