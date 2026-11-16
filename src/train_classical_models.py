@@ -10,6 +10,7 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.svm import SVC
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score, log_loss, classification_report, confusion_matrix
 
 from dataset_temporal import load_temporal_splits
@@ -221,16 +222,15 @@ def run_random_forest_experiments(X_train, y_train, X_val, y_val, X_test, y_test
         val_pred = clf.predict(X_val)
         val_acc = accuracy_score(y_val, val_pred)
         val_f1 = f1_score(y_val, val_pred, average="macro", zero_division=0)
-        te_acc = accuracy_score(y_test, clf.predict(X_test))
         oob = clf.oob_score_
-        
+        # (no test accuracy here: the test set is scored once, for the selected forest only)
+
         rf_records.append({
             "n_estimators": n_trees,
             "oob_score": oob,
             "train_acc": tr_acc,
             "val_acc": val_acc,
-            "val_f1": val_f1,
-            "test_acc": te_acc
+            "val_f1": val_f1
         })
         
         if val_f1 > best_val_f1:
@@ -244,7 +244,7 @@ def run_random_forest_experiments(X_train, y_train, X_val, y_val, X_test, y_test
     plt.figure(figsize=(10, 5))
     plt.plot(df_rf["n_estimators"], df_rf["oob_score"], marker="o", color="#2ca02c", linewidth=2.2, label="OOB Accuracy (Bootstrap Proxy)")
     plt.plot(df_rf["n_estimators"], df_rf["val_acc"], marker="s", color="#1f77b4", linewidth=2.2, label="Validation Accuracy (2023-24 Season)")
-    plt.plot(df_rf["n_estimators"], df_rf["test_acc"], marker="^", color="#d62728", linewidth=1.8, linestyle="--", label="Test Accuracy (2024-26 Seasons)")
+    plt.axvline(best_n_trees, color="gray", linestyle=":", label=f"Selected: {best_n_trees} trees (best validation macro F1)")
     plt.title("Random Forest: Out-of-Bag (OOB) Generalization vs. Number of Estimators", fontsize=12, fontweight="bold")
     plt.xlabel("Number of Estimators (Trees)", fontsize=11, fontweight="bold")
     plt.ylabel("Accuracy", fontsize=11, fontweight="bold")
@@ -294,6 +294,42 @@ def run_random_forest_experiments(X_train, y_train, X_val, y_val, X_test, y_test
     
     return best_rf, best_n_trees, rf_eval_tr, rf_eval_val, rf_eval_te
 
+def run_baselines(X_train, y_train, X_val, y_val, X_test, y_test):
+    """Two reference points for every course model, on the same features and splits:
+    - class frequencies: always predict the most common result of the training seasons (a home
+      win), with the training-season frequencies as probabilities. A model that does not beat
+      this has learned nothing useful;
+    - multinomial logistic regression: the simplest probabilistic classifier, with C chosen on
+      validation macro F1 exactly like the other models."""
+    print("\n" + "="*50)
+    print("0. Baselines (class frequencies, logistic regression)")
+    print("="*50)
+    parts = {"train": (X_train, y_train), "val": (X_val, y_val), "test": (X_test, y_test)}
+
+    freq = np.bincount(y_train, minlength=3) / len(y_train)
+    majority = int(np.argmax(freq))
+    base_eval = {p: evaluate_predictions(y, np.full(len(y), majority), np.tile(freq, (len(y), 1)))
+                 for p, (X, y) in parts.items()}
+
+    best = None
+    for c in [0.001, 0.01, 0.1, 1.0, 10.0]:
+        clf = LogisticRegression(C=c, max_iter=5000).fit(X_train, y_train)
+        val_f1 = f1_score(y_val, clf.predict(X_val), average="macro", zero_division=0)
+        if best is None or val_f1 > best[0]:
+            best = (val_f1, c, clf)
+    _, c_lr, lr = best
+    lr_eval = {p: evaluate_predictions(y, lr.predict(X), lr.predict_proba(X)) for p, (X, y) in parts.items()}
+
+    names = {0: "home win", 1: "draw", 2: "away win"}
+    print(f"Class frequencies (always '{names[majority]}'): training shares "
+          f"home {freq[0]:.3f}, draw {freq[1]:.3f}, away {freq[2]:.3f}")
+    for label, ev in (("Class frequencies", base_eval), (f"Logistic regression (C={c_lr})", lr_eval)):
+        print(f"  {label}: Train Acc {ev['train']['accuracy']:.4f} | Val Acc {ev['val']['accuracy']:.4f} | "
+              f"Test Acc {ev['test']['accuracy']:.4f} | Test Macro F1 {ev['test']['macro_f1']:.4f} | "
+              f"Test Log-Loss {ev['test']['log_loss']}")
+    return names[majority], base_eval, c_lr, lr_eval
+
+
 def plot_2d_decision_boundaries(X_train, y_train, feature_names, assets_dir):
     """
     Train Decision Tree, Linear SVM, and RBF SVM strictly on the 2D Tactical Subspace
@@ -328,7 +364,9 @@ def plot_2d_decision_boundaries(X_train, y_train, feature_names, assets_dir):
     cmap_bg = matplotlib.colormaps["coolwarm"].resampled(3)  # plt.cm.get_cmap was removed in matplotlib 3.9
     
     fig, axes = plt.subplots(1, 3, figsize=(18, 5.5))
-    
+    # the same 300 training matches in every panel (seeded, so the figure is reproducible)
+    sample_idx = np.random.default_rng(42).choice(len(X2_train), size=min(300, len(X2_train)), replace=False)
+
     for ax, (title, model) in zip(axes, models):
         Z = model.predict(grid)
         Z = Z.reshape(xx.shape)
@@ -338,7 +376,6 @@ def plot_2d_decision_boundaries(X_train, y_train, feature_names, assets_dir):
         ax.contour(xx, yy, Z, levels=[0.5, 1.5], colors="black", linewidths=1.2)
         
         # Subsample scatter points for clarity (300 points)
-        sample_idx = np.random.choice(len(X2_train), size=min(300, len(X2_train)), replace=False)
         scatter = ax.scatter(
             X2_train[sample_idx, 0], X2_train[sample_idx, 1],
             c=y_train[sample_idx], cmap="coolwarm",
@@ -389,8 +426,11 @@ def main():
     
     # 4. 2D Decision Boundary Visualizations
     plot_2d_decision_boundaries(X_train, y_train, features, assets_dir)
-    
-    # 5. Compile Classical Models Benchmark Table
+
+    # 5. Reference points: class frequencies and plain logistic regression
+    majority_name, base_ev, c_lr, lr_ev = run_baselines(X_train, y_train, X_val, y_val, X_test, y_test)
+
+    # 6. Compile Classical Models Benchmark Table
     summary_rows = [
         {
             "Model": "Decision Tree (Pruned)",
@@ -431,6 +471,26 @@ def main():
             "Macro F1": rf_te["macro_f1"],
             "Draw F1": rf_te["draw_f1"],
             "Log-Loss": rf_te["log_loss"]
+        },
+        {
+            "Model": "Logistic Regression (Multinomial)",
+            "Hyperparameters": f"C={c_lr} (reference: simplest probabilistic classifier)",
+            "Train Acc": lr_ev["train"]["accuracy"],
+            "Val Acc": lr_ev["val"]["accuracy"],
+            "Test Acc": lr_ev["test"]["accuracy"],
+            "Macro F1": lr_ev["test"]["macro_f1"],
+            "Draw F1": lr_ev["test"]["draw_f1"],
+            "Log-Loss": lr_ev["test"]["log_loss"]
+        },
+        {
+            "Model": "Baseline: Class Frequencies",
+            "Hyperparameters": f"always predicts a {majority_name}; probabilities = training-season frequencies",
+            "Train Acc": base_ev["train"]["accuracy"],
+            "Val Acc": base_ev["val"]["accuracy"],
+            "Test Acc": base_ev["test"]["accuracy"],
+            "Macro F1": base_ev["test"]["macro_f1"],
+            "Draw F1": base_ev["test"]["draw_f1"],
+            "Log-Loss": base_ev["test"]["log_loss"]
         }
     ]
     

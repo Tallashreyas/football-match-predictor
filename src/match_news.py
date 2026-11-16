@@ -15,6 +15,7 @@ extractor (llm_extract.py) is compared against.
 
 Run:    python src/match_news.py
 Output: data/processed/team_news_blocks.csv  (one row per match and team, with text and parsed absences)
+        data/processed/team_news_blocks_meta.csv  (the same without the article text, for the web app)
 """
 import glob
 import gzip
@@ -29,6 +30,8 @@ from match_table import load_matches
 
 NEWS_DIR = os.path.join(ROOT, *CFG["news"]["raw_dir"].split("/"))
 BLOCKS_PATH = os.path.join(PROCESSED_DIR, "team_news_blocks.csv")
+# the article text stays local (.gitignore); this copy without it is in git, so the app runs on a fresh clone
+BLOCKS_META_PATH = os.path.join(PROCESSED_DIR, "team_news_blocks_meta.csv")
 TITLE_PATTERN = re.compile(r"predicted line-?ups", re.I)
 MAX_DAYS_BEFORE_KICKOFF = 7
 
@@ -206,6 +209,7 @@ def main():
     blocks, unmatched, matches = build_blocks()
     os.makedirs(PROCESSED_DIR, exist_ok=True)
     blocks.to_csv(BLOCKS_PATH, index=False)
+    blocks.drop(columns="block_text").to_csv(BLOCKS_META_PATH, index=False)
 
     covered_seasons = sorted(blocks["Season"].unique())
     in_scope = matches[matches["Season"].isin(covered_seasons)]
@@ -220,7 +224,7 @@ def main():
     print("Mean absences per team (rules):",
           {f: round(usable[f"rules_n_{f.lower()}"].mean(), 2) for f in ABSENCE_FIELDS})
     print(f"Sections not linked to a league fixture: {len(unmatched)}; examples: {unmatched[:4]}")
-    print(f"Saved {BLOCKS_PATH}")
+    print(f"Saved {BLOCKS_PATH} and {BLOCKS_META_PATH} (without the article text)")
 
 
 if __name__ == "__main__":

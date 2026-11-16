@@ -48,9 +48,9 @@ def build_1d_signal_tensors(raw_dir=None, end_train=TRAIN_END, end_val=VAL_END, 
     team_history = defaultdict(list)
     
     records = {
-        "train": {"home_seq": [], "away_seq": [], "tactical": [], "target": []},
-        "val":   {"home_seq": [], "away_seq": [], "tactical": [], "target": []},
-        "test":  {"home_seq": [], "away_seq": [], "tactical": [], "target": []}
+        "train": {"home_seq": [], "away_seq": [], "tactical": [], "target": [], "key": []},
+        "val":   {"home_seq": [], "away_seq": [], "tactical": [], "target": [], "key": []},
+        "test":  {"home_seq": [], "away_seq": [], "tactical": [], "target": [], "key": []}
     }
     
     target_map = {"H": 0, "D": 1, "A": 2}
@@ -90,7 +90,8 @@ def build_1d_signal_tensors(raw_dir=None, end_train=TRAIN_END, end_val=VAL_END, 
             records[split]["away_seq"].append(a_seq)
             records[split]["tactical"].append(tactical_lookup[key])
             records[split]["target"].append(target_map[row["FTR"]])
-            
+            records[split]["key"].append(key)
+
         # Update match history
         h_res, a_res = get_match_result(row)
         pts_h = 3 if h_res == "W" else (1 if h_res == "D" else 0)
@@ -115,7 +116,11 @@ def build_1d_signal_tensors(raw_dir=None, end_train=TRAIN_END, end_val=VAL_END, 
         dataset[f"away_{s}"] = torch.tensor(np.array(records[s]["away_seq"]), dtype=torch.float32)
         dataset[f"tac_{s}"] = torch.tensor(np.array(records[s]["tactical"]), dtype=torch.float32)
         dataset[f"y_{s}"] = torch.tensor(np.array(records[s]["target"]), dtype=torch.long)
-        
+        # (Date, HomeTeam, AwayTeam) per row: the row order here is NOT the order of
+        # dataset_temporal.load_temporal_splits (matches on the same date can come in a different
+        # order), so anything combining the two must join on these keys
+        dataset[f"keys_{s}"] = records[s]["key"]
+
     return dataset
 
 class FootballSignalDataset(Dataset):
@@ -238,6 +243,14 @@ class LatentDAEClassifier(nn.Module):
             nn.Linear(16, 3)
         )
         
+    def train(self, mode=True):
+        """Only the classifier head trains. The frozen encoder stays in eval mode, so its BatchNorm
+        layer keeps the statistics learned during pre-training instead of re-estimating them from
+        each classifier batch (no_grad stops gradients, but not BatchNorm's running-mean updates)."""
+        super().train(mode)
+        self.dae_encoder.eval()
+        return self
+
     def forward(self, x):
         with torch.no_grad():
             z = self.dae_encoder(x)

@@ -6,7 +6,8 @@
  2. this season's FPL player data   vaastav/Fantasy-Premier-League -> data/live/fpl/<season>/
  3. the latest "Premier League team news: predicted line-ups" article (Guardian API, key in .env)
  4. split it into matches and team blocks (match_news.py); absences by the LLM (llm_extract.py),
-    or by the rule-based parser if Ollama is not running
+    or by the rule-based parser if Ollama is not running. As in the evaluation, a match's team
+    news is used only if the article was first published AND last modified before kickoff
  5. features for each fixture from all matches played so far - the same code as the evaluation
  6. Absence Impact Scores (absence_impact.py), forecast and explanation (models/final_model.json)
  7. bookmaker odds for the fixtures if football-data.co.uk has published them (fixtures.csv)
@@ -17,6 +18,9 @@ Replay mode (testing, no downloads):  python src/live.py --as-of 2026-02-21  [--
   pretends today is that date: only matches played before it, and the team-news article
   published in the week before it, from the files already in data/. The features of the first
   match day can be compared with the evaluation's match table (they must be identical).
+  A replay is saved to data/live/replay.json and never replaces the app's upcoming round. The
+  final model was trained on the seasons listed in models/final_model.json (2020-21 to 2025-26),
+  so a replay of those seasons is IN-SAMPLE: a check of the pipeline, not a test of the forecasts.
 """
 import argparse
 import difflib
@@ -26,6 +30,7 @@ import json
 import os
 import re
 import sys
+import traceback
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -48,6 +53,9 @@ from ratings import DixonColes, elo_features, season_of
 
 LIVE_DIR = os.path.join(ROOT, "data", "live")
 OUT_PATH = os.path.join(LIVE_DIR, "upcoming.json")
+REPLAY_PATH = os.path.join(LIVE_DIR, "replay.json")        # replays never replace the app's round
+LOG_PATH = os.path.join(ROOT, "logs", "live_log.txt")      # tracebacks of unexpected errors
+RESULT_COLS = ["Date", "HomeTeam", "AwayTeam", "FTR"]      # what a results file must have
 # the address used by the site's own download links: its certificate does not cover "www."
 FD_SEASON_URL = "https://football-data.co.uk/mmz4281/{code}/{league}.csv"
 FD_FIXTURES_URL = "https://football-data.co.uk/fixtures.csv"
@@ -106,9 +114,27 @@ def read_fd_csv(text):
     return df
 
 
+def results_table(raw, season, name):
+    """A football-data results file (bytes) as a table, after checking that it really is one, for
+    this season: an error page sent as a normal download, or an old browser download, is never
+    used or saved."""
+    try:
+        df = read_fd_csv(decode(raw))
+    except (ValueError, KeyError) as e:          # pandas parse errors are ValueErrors
+        raise LiveError(f"{name} is not a football-data.co.uk results file ({type(e).__name__})") from None
+    missing = [c for c in RESULT_COLS if c not in df.columns]
+    if missing:
+        raise LiveError(f"{name} is not a football-data.co.uk results file (no {', '.join(missing)} column)")
+    first = df["Date"].min()
+    if pd.notna(first) and season_of(first) != season:
+        raise LiveError(f"{name} holds the {season_label(season_of(first))} results, not {season_label(season)}")
+    return df
+
+
 def download_results(season, logs):
-    """This season's results so far. If the download fails, a copy saved earlier (by this script
-    or by hand from the browser) in data/live/ is used instead, with a note in the log."""
+    """This season's results so far. A download is checked before it replaces the copy saved in
+    data/live/; if the download fails, the newest valid copy saved earlier (by this script or by
+    hand from the browser) is used instead, with a note in the log."""
     url = FD_SEASON_URL.format(code=season_code(season), league=LEAGUE_CODE)
     path = os.path.join(LIVE_DIR, f"{LEAGUE_CODE}_{season}.csv")
     manual = os.path.join(LIVE_DIR, f"{LEAGUE_CODE}.csv")          # name a browser download gets
@@ -118,19 +144,25 @@ def download_results(season, logs):
         if r.status_code == 404:
             raise LiveError(f"football-data.co.uk has no file for {season_label(season)} yet ({url})")
         r.raise_for_status()
-        with open(path, "wb") as f:
+        df = results_table(r.content, season, "The downloaded results file")
+        with open(path + ".tmp", "wb") as f:      # write aside, then swap: never a half-written copy
             f.write(r.content)
-        text = decode(r.content)
+        os.replace(path + ".tmp", path)
     except (LiveError, requests.RequestException) as e:
-        saved = next((p for p in (manual, path) if os.path.exists(p)), None)
-        if saved is None:
+        saved = sorted((p for p in (manual, path) if os.path.exists(p)), key=os.path.getmtime, reverse=True)
+        for p in saved:                           # newest first
+            try:
+                with open(p, "rb") as f:
+                    df = results_table(f.read(), season, f"The saved file {os.path.basename(p)}")
+            except LiveError as bad:
+                log(f"{bad}; not used", logs)
+                continue
+            age = datetime.now() - datetime.fromtimestamp(os.path.getmtime(p))
+            log(f"Download failed, using the saved file {os.path.basename(p)} "
+                f"({age.days} days old): {e}", logs)
+            break
+        else:
             raise LiveError(str(e)) from None
-        age = datetime.now() - datetime.fromtimestamp(os.path.getmtime(saved))
-        log(f"Download failed, using the saved file {os.path.basename(saved)} "
-            f"({age.days} days old): {e}", logs)
-        with open(saved, "rb") as f:
-            text = decode(f.read())
-    df = read_fd_csv(text)
     log(f"Results {season_label(season)}: {df['FTR'].notna().sum()} matches played so far", logs)
     return df
 
@@ -227,6 +259,21 @@ def kickoff_from(published, day, time_txt):
     return pd.Timestamp(datetime(date.year, date.month, date.day, hh, mm)).tz_localize(UK).tz_convert("UTC")
 
 
+def news_problem(art, kickoff, now, replay):
+    """Why the article's text must not be used for a forecast before this kickoff (None if it may).
+    The evaluation's rule (match_news.py): the article was first published AND last modified before
+    kickoff, so that the text in hand holds nothing learned after kickoff."""
+    published, changed = art["first_published"], art["last_modified"]
+    if published >= kickoff:
+        return f"the article was published after kickoff ({published:%a %d %b %H:%M} UTC)"
+    if pd.isna(changed):
+        # a live download is the article as it is now: safe for a kickoff still to come
+        return None if (not replay and kickoff > now) else "the time of the article's last change is unknown"
+    if changed >= kickoff:
+        return f"the article was last changed after kickoff ({changed:%a %d %b %H:%M} UTC)"
+    return None
+
+
 def extract(team, text, use_llm, logs):
     """Absence lists for one block: LLM (as in the evaluation), rule-based parser as fallback."""
     if use_llm:
@@ -255,23 +302,45 @@ def llm_available():
 # 5. features
 # ---------------------------------------------------------------------------
 
+def team_batches(fixtures):
+    """Row positions of the fixtures in batches in which no team appears twice, earliest fixtures
+    first (a single round is a single batch)."""
+    batches = []                                  # (positions, teams) of each batch
+    for pos in fixtures.sort_values("Date", kind="stable").index:
+        pair = {fixtures.at[pos, "HomeTeam"], fixtures.at[pos, "AwayTeam"]}
+        batch = next((b for b in batches if not pair & b[1]), None)
+        if batch is None:
+            batch = ([], set())
+            batches.append(batch)
+        batch[0].append(pos)
+        batch[1].update(pair)
+    return [sorted(positions) for positions, _ in batches]
+
+
 def fixture_features(played, fixtures):
-    """Form, Elo and Dixon-Coles features for fixtures, from the played matches only."""
-    rows = fixtures[["Date", "HomeTeam", "AwayTeam"]].copy()
-    rows["Season"] = rows["Date"].map(season_of)
-    for c in ("FTHG", "FTAG", "HS", "AS"):
-        rows[c] = np.nan
-    rows["FTR"] = None
+    """Form, Elo and Dixon-Coles features for fixtures, from the played matches only.
+
+    Row i of the result belongs to fixtures.iloc[i], whatever the order of their dates. The shared
+    feature code takes every row as a played match, so a fixture (no result yet) would spoil the
+    form and Elo of a later fixture of the same team: each batch in which no team appears twice is
+    therefore added to the played matches on its own."""
+    fx = fixtures[["Date", "HomeTeam", "AwayTeam"]].reset_index(drop=True)
     base = played[["Date", "Season", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "FTR", "HS", "AS"]]
-    allm = pd.concat([base, rows], ignore_index=True).sort_values("Date", kind="stable").reset_index(drop=True)
-    is_fix = allm["FTR"].isna()
-    form = form_features(allm)[is_fix]
-    elo = elo_features(allm)[is_fix]
-    dc = DixonColes().fit(played, fixtures["Date"].min()).predict(allm.loc[is_fix, "HomeTeam"],
-                                                                   allm.loc[is_fix, "AwayTeam"])
-    feats = pd.concat([allm.loc[is_fix, ["Date", "HomeTeam", "AwayTeam"]], form, elo,
-                       pd.DataFrame(dc, index=form.index, columns=DC_COLS)], axis=1)
-    return feats.reset_index(drop=True)
+    parts = []
+    for batch in team_batches(fx):
+        rows = fx.loc[batch].copy()
+        rows["Season"] = rows["Date"].map(season_of)
+        for c in ("FTHG", "FTAG", "HS", "AS"):
+            rows[c] = np.nan
+        rows["FTR"] = None
+        rows["fixture"] = batch                   # input position, to return the rows in that order
+        allm = pd.concat([base, rows], ignore_index=True).sort_values("Date", kind="stable").reset_index(drop=True)
+        is_fix = allm["fixture"].notna()
+        parts.append(pd.concat([allm.loc[is_fix, ["fixture", "Date", "HomeTeam", "AwayTeam"]],
+                                form_features(allm)[is_fix], elo_features(allm)[is_fix]], axis=1))
+    feats = pd.concat(parts).sort_values("fixture").drop(columns="fixture").reset_index(drop=True)
+    dc = DixonColes().fit(played, fx["Date"].min()).predict(fx["HomeTeam"], fx["AwayTeam"])
+    return pd.concat([feats, pd.DataFrame(dc, columns=DC_COLS)], axis=1)
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +410,13 @@ def build(as_of=None, use_llm=None):
         feat_played = played[played["Date"] < cutoff].reset_index(drop=True)
         log(f"All {len(fixtures)} matches in the latest article have been played: showing that round as "
             "forecast before kickoff, with the results", logs)
+    # the article's current text may have been edited after a kickoff (last round, replays): such a
+    # match is forecast without its team news, as the evaluation drops it too
+    for f in fixtures:
+        problem = news_problem(art, f["kickoff_utc"], now, replay)
+        if problem:
+            f["news_unused"] = f"Team news not used: {problem}, so it may hold news from after kickoff"
+            warnings.append(f"{f['HomeTeam']} v {f['AwayTeam']}: {f['news_unused']}")
     feats = fixture_features(feat_played, pd.DataFrame(fixtures))
 
     # absences
@@ -349,6 +425,8 @@ def build(as_of=None, use_llm=None):
                                          else "the rule-based parser (Ollama is not running)"), logs)
     block_rows, sources = [], set()
     for i, f in enumerate(fixtures):
+        if f.get("news_unused"):
+            continue
         for side in ("home", "away"):
             team = f["HomeTeam"] if side == "home" else f["AwayTeam"]
             lists, src = extract(team, f["blocks"][side], use_llm, logs)
@@ -363,26 +441,28 @@ def build(as_of=None, use_llm=None):
     rename = {t: (difflib.get_close_matches(t, teams, n=1, cutoff=0.6) or [t])[0]
               for t in fpl_teams if t not in known}
     fpl["team"] = fpl["team"].replace(rename)
-    scores = AI.score_blocks(blocks, fpl, source="x").set_index(["match_id", "side"])
+    scores = AI.score_blocks(blocks, fpl, source="x").set_index(["match_id", "side"]) if block_rows else None
 
     model = FinalModel.load()
     truth_source = history if replay else cur_season
     matches = []
     for i, f in enumerate(fixtures):
-        side_info, ais = {}, {}
-        for side, team in (("home", f["HomeTeam"]), ("away", f["AwayTeam"])):
-            sc = scores.loc[(i, side)]
-            b = blocks[(blocks["match_id"] == i) & (blocks["side"] == side)].iloc[0]
-            lists = {s: json.loads(b[f"x_{s}"]) for s in ("injured", "doubtful", "suspended", "unavailable")}
-            ais[side] = float(sc["ais_minutes"])
-            side_info[side] = {"team": team, "ais": round(ais[side], 2), "key_out": int(sc["n_key_out"]),
-                               "players": absentee_list(lists, sc["absent_detail"]),
-                               "names_matched": int(sc["names_matched"]), "names_total": int(sc["names_total"])}
-        gap = ais["away"] - ais["home"]
-        news = {"source": "LLM extraction" if "llm" in sources else "rule-based parser",
-                "article_url": art.get("url") or MN_URL(art), "published": f"{art['first_published']:%Y-%m-%d %H:%M}",
-                "hours_before_kickoff": round((f["kickoff_utc"] - art["first_published"]).total_seconds() / 3600, 1),
-                "home": side_info["home"], "away": side_info["away"], "gap": round(gap, 2)}
+        gap = news = None                         # stays None if the team news may not be used
+        if not f.get("news_unused"):
+            side_info, ais = {}, {}
+            for side, team in (("home", f["HomeTeam"]), ("away", f["AwayTeam"])):
+                sc = scores.loc[(i, side)]
+                b = blocks[(blocks["match_id"] == i) & (blocks["side"] == side)].iloc[0]
+                lists = {s: json.loads(b[f"x_{s}"]) for s in ("injured", "doubtful", "suspended", "unavailable")}
+                ais[side] = float(sc["ais_minutes"])
+                side_info[side] = {"team": team, "ais": round(ais[side], 2), "key_out": int(sc["n_key_out"]),
+                                   "players": absentee_list(lists, sc["absent_detail"]),
+                                   "names_matched": int(sc["names_matched"]), "names_total": int(sc["names_total"])}
+            gap = ais["away"] - ais["home"]
+            news = {"source": "LLM extraction" if "llm" in sources else "rule-based parser",
+                    "article_url": art.get("url") or MN_URL(art), "published": f"{art['first_published']:%Y-%m-%d %H:%M}",
+                    "hours_before_kickoff": round((f["kickoff_utc"] - art["first_published"]).total_seconds() / 3600, 1),
+                    "home": side_info["home"], "away": side_info["away"], "gap": round(gap, 2)}
         bm, result = (replay_truth(truth_source, f) if (replay or mode == "last_round") else
                       (bookmaker(odds, f) if odds is not None else None, None))
         matches.append(forecast_entry(model, feats.loc[i, FEATURES], f, gap, news, bm, result,
@@ -405,8 +485,14 @@ def build(as_of=None, use_llm=None):
                                                   bookmaker(odds, f), None, "no_news", warnings))
                 log(f"Next fixtures without team news yet: {len(nf)}", logs)
 
+    n_in = sum(m["in_sample"] for m in matches)
+    if n_in:
+        s0, s1 = model.spec["seasons"]
+        warnings.append(f"In-sample: {n_in} of these matches are from the seasons the final model was trained "
+                        f"on ({season_label(s0)} to {season_label(s1)}), results included, so their forecasts "
+                        "are not a test of the model (the walk-forward evaluation is)")
     out = {"status": "ok", "mode": mode, "generated_at": f"{pd.Timestamp.now(tz=UK):%Y-%m-%d %H:%M} UK",
-           "as_of": f"{now:%Y-%m-%d}" if replay else None, "replay": replay,
+           "as_of": f"{now:%Y-%m-%d}" if replay else None, "replay": replay, "in_sample": n_in > 0,
            "article": {"title": art["title"], "url": art.get("url") or MN_URL(art),
                        "published": f"{art['first_published']:%Y-%m-%d %H:%M} UTC"},
            "extractor": sorted(sources), "matches": matches, "warnings": warnings, "log": logs}
@@ -443,13 +529,22 @@ def forecast_entry(model, x, f, gap, news, bm, result, state, warnings):
                           f["HomeTeam"], f["AwayTeam"], contrib)
     expl["baseline"] = ex["baseline"]
     key = f"{f['HomeTeam']}-{f['AwayTeam']}-{f['Date']:%Y%m%d}".replace(" ", "_").replace("'", "")
-    note = (f"Final model (trained on all seasons up to {season_label(model.spec['seasons'][1])}) on features "
+    s0, s1 = model.spec["seasons"]
+    note = (f"Final model (trained on all seasons up to {season_label(s1)}) on features "
             + ("from the matches played before the team news was published" if state == "played"
                else "from the matches played so far"))
+    # a played match of a season the final model was trained on: its result was in the training data
+    in_sample = result is not None and s0 <= season_of(f["Date"]) <= s1
+    if in_sample:
+        note += (f". In-sample: the model was trained on the {season_label(s0)} to {season_label(s1)} seasons, "
+                 "this result included, so this forecast is not a test of it (the walk-forward evaluation is)")
+    if f.get("news_unused"):
+        note += ". " + f["news_unused"]
     return {"kind": "upcoming", "state": state, "key": key, "home": f["HomeTeam"], "away": f["AwayTeam"],
             "date": f"{f['Date']:%Y-%m-%d}", "kickoff_uk": f"{f['kickoff_utc'].tz_convert(UK):%a %d %b %H:%M}",
             "season": season_label(season_of(f["Date"])), "forecast": fc, "news": news,
-            "explanation": expl, "result": result, "note": note}
+            "explanation": expl, "result": result, "note": note, "in_sample": in_sample,
+            "news_unused": f.get("news_unused")}
 
 
 def MN_URL(art):
@@ -495,18 +590,32 @@ def check_against_evaluation(as_of):
             continue
         mid = m["result"]["match_id"]
         d = np.abs(table.loc[mid, FEATURES].to_numpy(float) - feats.loc[i, FEATURES].to_numpy(float))
+        used = m["news"] is not None
         rows.append({"match": f"{m['home']} v {m['away']}", "day": m["kickoff_uk"][:3],
                      "form": d[:16].max(), "elo": d[16:20].max(), "dixon_coles": d[20:].max(),
-                     "ais_identical": all(abs(m["news"][s]["ais"] - round(tn.loc[(mid, s), "ais_minutes"], 2)) < 1e-9
-                                          for s in ("home", "away"))})
+                     "news_used": used, "news_used_as_eval": used == bool(tn.loc[(mid, "home"), "usable"]),
+                     "ais_identical": (all(abs(m["news"][s]["ais"] - round(tn.loc[(mid, s), "ais_minutes"], 2)) < 1e-9
+                                           for s in ("home", "away")) if used else None)})
     print("\nLargest absolute difference to the evaluation's features (0 = identical):")
     print(pd.DataFrame(rows).to_string(index=False, float_format=lambda v: f"{v:.1e}"))
     print("Matches after the first match day can differ slightly in the Dixon-Coles features only if the\n"
           "evaluation refitted the goals model with that day's earlier results (unknown on the replay date).")
 
 
+def log_failure():
+    """Append the traceback of an unexpected error to logs/live_log.txt. It can show local file
+    paths, so the browser only gets a short message."""
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} refresh failed\n{traceback.format_exc()}\n")
+    except OSError:
+        pass                                    # refresh() must never raise
+
+
 def refresh(as_of=None, use_llm=None):
-    """Build the upcoming round and save it; never raises (errors go into the JSON)."""
+    """Build the upcoming round and save it; never raises (errors go into the JSON). A replay
+    (as_of) is saved to data/live/replay.json, so it never replaces the app's upcoming round."""
     try:
         out, _, _ = build(as_of, use_llm)
     except LiveError as e:
@@ -514,10 +623,13 @@ def refresh(as_of=None, use_llm=None):
     except requests.RequestException as e:
         out = {"status": "error", "message": f"Download failed: {e}", "matches": []}
     except Exception as e:                      # keep the web app alive whatever happens
-        out = {"status": "error", "message": f"{type(e).__name__}: {e}", "matches": []}
-    os.makedirs(LIVE_DIR, exist_ok=True)
-    if out["status"] == "ok" or not os.path.exists(OUT_PATH):
-        with open(OUT_PATH, "w", encoding="utf-8") as f:
+        log_failure()
+        out = {"status": "error", "matches": [],
+               "message": f"Unexpected error ({type(e).__name__}); the details are in logs/live_log.txt"}
+    path = OUT_PATH if as_of is None else REPLAY_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if out["status"] == "ok" or not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1, ensure_ascii=False, default=str)
     return out
 
@@ -535,9 +647,11 @@ if __name__ == "__main__":
     if res["status"] != "ok":
         sys.exit("Failed: " + res["message"])
     for m in res["matches"]:
-        p = m["forecast"]["with_news"]
+        p = m["forecast"].get("with_news") or m["forecast"]["without_news"]   # no news: statistics only
+        news = (f"missing regulars: {m['news']['home']['key_out']} v {m['news']['away']['key_out']}"
+                if m["news"] else "no team news used")
         print(f"  {m['kickoff_uk']}  {m['home']:>16} v {m['away']:<16}  home {p['home']:.0%}  draw {p['draw']:.0%}  "
-              f"away {p['away']:.0%}   missing regulars: {m['news']['home']['key_out']} v {m['news']['away']['key_out']}")
+              f"away {p['away']:.0%}   {news}")
     for w in res["warnings"]:
         print("  warning:", w)
-    print(f"Saved {OUT_PATH}")
+    print(f"Saved {OUT_PATH if a.as_of is None else REPLAY_PATH}")

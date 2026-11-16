@@ -11,10 +11,12 @@ import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score, log_loss
+from sklearn.model_selection import KFold, cross_val_predict
 
+import metrics as M
 from dataset_temporal import load_temporal_splits
 from train_cnn_autoencoder import build_1d_signal_tensors, FootballSignalDataset, MatchSignalPredictor
-from config import MODELS_DIR, ASSETS_DIR, RESULTS_DIR, set_seed
+from config import MODELS_DIR, ASSETS_DIR, RESULTS_DIR, VAL_END, set_seed
 
 # -------------------------------------------------------------
 # 1. Bi-LSTM with Temporal Attention Architecture (Lecture Notes p. 8, 10-12, 14)
@@ -102,9 +104,12 @@ def train_bilstm_attention(tensors, assets_dir, models_dir, epochs=35, batch_siz
     test_ds  = FootballSignalDataset(tensors["home_test"], tensors["away_test"], tensors["tac_test"], tensors["y_test"])
     
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
+    # same training rows in their fixed order, for the final evaluation: the probabilities feed the
+    # stacking ensemble row by row, so they must not come from the shuffled loader
+    train_eval_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=False)
     val_loader   = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
     test_loader  = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
-    
+
     model = MatchBiLSTMAttentionPredictor()
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002, weight_decay=1e-3)
@@ -178,7 +183,7 @@ def train_bilstm_attention(tensors, assets_dir, models_dir, epochs=35, batch_siz
         return {"accuracy": round(acc, 4), "macro_f1": round(f1, 4), "draw_f1": round(draw_f1, 4), "log_loss": round(loss, 4)}, \
                np.array(all_probs), np.array(all_alphas_h), np.array(all_alphas_a)
                
-    eval_tr, tr_probs, _, _ = evaluate_bilstm(train_loader)
+    eval_tr, tr_probs, _, _ = evaluate_bilstm(train_eval_loader)
     eval_val, val_probs, val_alpha_h, val_alpha_a = evaluate_bilstm(val_loader)
     eval_te, te_probs, te_alpha_h, te_alpha_a = evaluate_bilstm(test_loader)
     
@@ -259,174 +264,180 @@ def plot_attention_saliency(alphas_h, alphas_a, assets_dir):
 # -------------------------------------------------------------
 
 def evaluate_ranked_probability_score(y_true, y_prob):
-    """
-    Ranked Probability Score (RPS) for 3-class ordinal outcomes: Loss (0) < Draw (1) < Win (2).
-    RPS = 1/(K-1) * sum_{k=1}^{K-1} (CDF_pred(k) - CDF_true(k))^2
-    """
-    K = 3
-    rps_list = []
-    for true_label, probs in zip(y_true, y_prob):
-        # Convert class indices to ordinal order: Away (0) < Draw (1) < Home (2)
-        # Note: In our mapping 0: Home, 1: Draw, 2: Away
-        # Re-order to ordinal: [Away (2), Draw (1), Home (0)]
-        ord_probs = [probs[2], probs[1], probs[0]]
-        ord_target = 2 if true_label == 0 else (1 if true_label == 1 else 0)
-        
-        cdf_pred = np.cumsum(ord_probs)
-        cdf_true = np.zeros(K)
-        cdf_true[ord_target:] = 1.0
-        
-        rps = np.sum((cdf_pred[:-1] - cdf_true[:-1])**2) / (K - 1)
-        rps_list.append(rps)
-    return round(float(np.mean(rps_list)), 4)
+    """Mean Ranked Probability Score for the ordered outcomes home (0) > draw (1) > away (2):
+    RPS = 1/(K-1) * sum_{k=1}^{K-1} (CDF_pred(k) - CDF_true(k))^2, the same metric
+    (src/metrics.py) as the walk-forward evaluation."""
+    return round(float(M.rps_per_match(np.asarray(y_true), np.asarray(y_prob, dtype=float)).mean()), 4)
+
+
+def score_probabilities(y_true, y_prob):
+    """Accuracy, macro F1, draw F1, log-loss and RPS of one set of probability forecasts."""
+    y_true = np.asarray(y_true)
+    preds = np.argmax(y_prob, axis=1)
+    return {
+        "accuracy": round(accuracy_score(y_true, preds), 4),
+        "macro_f1": round(f1_score(y_true, preds, average="macro", zero_division=0), 4),
+        "draw_f1": round(f1_score(y_true == 1, preds == 1, zero_division=0), 4),
+        "log_loss": round(log_loss(y_true, y_prob, labels=[0, 1, 2]), 4),
+        "rps": evaluate_ranked_probability_score(y_true, y_prob),
+    }
+
+
+def align_to_sequences(splits, tensors, part):
+    """For one split ("train", "val" or "test"): the row of the tabular data (dataset_temporal.py)
+    holding each row of the sequence tensors (train_cnn_autoencoder.py), matched on
+    (Date, HomeTeam, AwayTeam), plus the labels in tensor order.
+
+    The two inputs are built from different files and sorted separately, so matches played on the
+    same date can come in a different order; stacking them by position would pair one match's
+    XGBoost forecast with another match's CNN/LSTM forecast and label."""
+    position = {key: i for i, key in enumerate(splits[f"keys_{part}"])}
+    keys = tensors[f"keys_{part}"]
+    unmatched = sum(key not in position for key in keys)
+    if unmatched or len(keys) != len(position):
+        raise ValueError(f"{part}: tabular and sequence data hold different matches "
+                         f"({len(position)} vs {len(keys)} rows, {unmatched} not found)")
+    order = np.array([position[key] for key in keys])
+    y = tensors[f"y_{part}"].numpy()
+    if not np.array_equal(np.asarray(splits[f"y_{part}"])[order], y):
+        raise ValueError(f"{part}: results disagree after matching rows by date and teams")
+    return order, y
+
 
 def run_stacking_ensemble(splits, tensors, bilstm_probs, assets_dir, models_dir):
     print("\n" + "="*55)
     print("3. Building Multi-Paradigm Stacking / Meta-Ensemble")
     print("="*55)
-    
-    # 1. Load XGBoost model (trained by train_boosting_models.py)
-    xgb_path = os.path.join(models_dir, "xgboost_best.pkl")
-    xgb_model = joblib.load(xgb_path)
-    xgb_tr_probs = xgb_model.predict_proba(splits["X_train"])
-    xgb_val_probs = xgb_model.predict_proba(splits["X_val"])
-    xgb_te_probs = xgb_model.predict_proba(splits["X_test"])
-    
-    # 2. Load 1D Temporal CNN model (trained by train_cnn_autoencoder.py)
-    cnn_path = os.path.join(models_dir, "temporal_1d_cnn.pth")
+
+    # 1. XGBoost (trained by train_boosting_models.py) on the tabular features
+    xgb_model = joblib.load(os.path.join(models_dir, "xgboost_best.pkl"))
+
+    # 2. 1D Temporal CNN (trained by train_cnn_autoencoder.py) on the sequence tensors
     cnn_model = MatchSignalPredictor()
-    cnn_model.load_state_dict(torch.load(cnn_path))
+    cnn_model.load_state_dict(torch.load(os.path.join(models_dir, "temporal_1d_cnn.pth")))
     cnn_model.eval()
-    
-    def get_cnn_probs(home_t, away_t, tac_t):
+
+    def get_cnn_probs(part):
         with torch.no_grad():
-            logits = cnn_model(home_t, away_t, tac_t)
-            probs = torch.softmax(logits, dim=1, dtype=torch.float64).cpu().numpy()
-        return probs
-        
-    cnn_tr_probs = get_cnn_probs(tensors["home_train"], tensors["away_train"], tensors["tac_train"])
-    cnn_val_probs = get_cnn_probs(tensors["home_val"], tensors["away_val"], tensors["tac_val"])
-    cnn_te_probs = get_cnn_probs(tensors["home_test"], tensors["away_test"], tensors["tac_test"])
-    
-    # 3. Bi-LSTM probs (passed in)
-    lstm_tr_probs, lstm_val_probs, lstm_te_probs = bilstm_probs
-    
-    # Construct Level-1 Meta-Feature Matrices: [P_XGB (3), P_CNN (3), P_LSTM (3)] = 9 features
-    Z_train = np.hstack([xgb_tr_probs, cnn_tr_probs, lstm_tr_probs])
-    Z_val   = np.hstack([xgb_val_probs, cnn_val_probs, lstm_val_probs])
-    Z_test  = np.hstack([xgb_te_probs, cnn_te_probs, lstm_te_probs])
-    
-    y_train = splits["y_train"]
-    y_val   = splits["y_val"]
-    y_test  = splits["y_test"]
-    
-    # Fit Level-2 Meta-Classifier (Regularized Logistic Regression on Level-1 Probabilities)
+            logits = cnn_model(tensors[f"home_{part}"], tensors[f"away_{part}"], tensors[f"tac_{part}"])
+            return torch.softmax(logits, dim=1, dtype=torch.float64).cpu().numpy()
+
+    # 3. Level-1 meta-features [P_XGB (3), P_CNN (3), P_LSTM (3)] per match, all in the row order of
+    #    the sequence tensors (the Bi-LSTM probabilities passed in are already in that order)
+    Z, y = {}, {}
+    for part, lstm_probs in zip(("train", "val", "test"), bilstm_probs):
+        order, y[part] = align_to_sequences(splits, tensors, part)
+        xgb_probs = xgb_model.predict_proba(splits[f"X_{part}"])[order]
+        Z[part] = np.hstack([xgb_probs, get_cnn_probs(part), lstm_probs])
+        moved = int((order != np.arange(len(order))).sum())
+        print(f"  {part}: {len(order)} matches ({moved} tabular rows re-ordered to match the sequence data)")
+
+    # 4. Level-2 meta-classifier (regularised logistic regression on the level-1 probabilities).
+    #    It is fitted on the validation season, because the base models' training-set probabilities
+    #    are in-sample. Its validation score is therefore computed out-of-fold (5 consecutive blocks
+    #    of the season), never on the matches it was fitted on.
     meta_clf = LogisticRegression(C=0.8, max_iter=500, random_state=42)
-    meta_clf.fit(Z_val, y_val) # Fit meta-learner on validation blend to prevent level-1 leakage
-    
-    # Predict with Stacking Meta-Ensemble
-    stack_val_probs = meta_clf.predict_proba(Z_val)
-    stack_val_preds = np.argmax(stack_val_probs, axis=1)
-    
-    stack_te_probs = meta_clf.predict_proba(Z_test)
-    stack_te_preds = np.argmax(stack_te_probs, axis=1)
-    
-    # Also evaluate simple Soft-Voting Average for comparison
-    soft_vote_te_probs = (xgb_te_probs + cnn_te_probs + lstm_te_probs) / 3.0
-    soft_vote_te_probs /= soft_vote_te_probs.sum(axis=1, keepdims=True)  # XGBoost's float32 rows sum to 1 only roughly
-    soft_vote_te_preds = np.argmax(soft_vote_te_probs, axis=1)
-    
-    stack_eval_val = {
-        "accuracy": round(accuracy_score(y_val, stack_val_preds), 4),
-        "macro_f1": round(f1_score(y_val, stack_val_preds, average="macro", zero_division=0), 4),
-        "draw_f1": round(f1_score(y_val == 1, stack_val_preds == 1, zero_division=0), 4),
-        "log_loss": round(log_loss(y_val, stack_val_probs), 4),
-        "rps": evaluate_ranked_probability_score(y_val, stack_val_probs)
-    }
-    stack_eval_te = {
-        "accuracy": round(accuracy_score(y_test, stack_te_preds), 4),
-        "macro_f1": round(f1_score(y_test, stack_te_preds, average="macro", zero_division=0), 4),
-        "draw_f1": round(f1_score(y_test == 1, stack_te_preds == 1, zero_division=0), 4),
-        "log_loss": round(log_loss(y_test, stack_te_probs), 4),
-        "rps": evaluate_ranked_probability_score(y_test, stack_te_probs)
-    }
-    
-    soft_eval_te = {
-        "accuracy": round(accuracy_score(y_test, soft_vote_te_preds), 4),
-        "macro_f1": round(f1_score(y_test, soft_vote_te_preds, average="macro", zero_division=0), 4),
-        "draw_f1": round(f1_score(y_test == 1, soft_vote_te_preds == 1, zero_division=0), 4),
-        "log_loss": round(log_loss(y_test, soft_vote_te_probs), 4),
-        "rps": evaluate_ranked_probability_score(y_test, soft_vote_te_probs)
-    }
-    
-    print("\nStacking Meta-Ensemble Results:")
-    print(f"  Val   Acc: {stack_eval_val['accuracy']:.4f} | Macro F1: {stack_eval_val['macro_f1']:.4f} | Draw F1: {stack_eval_val['draw_f1']:.4f} | RPS: {stack_eval_val['rps']}")
-    print(f"  Test  Acc: {stack_eval_te['accuracy']:.4f} | Macro F1: {stack_eval_te['macro_f1']:.4f} | Draw F1: {stack_eval_te['draw_f1']:.4f} | RPS: {stack_eval_te['rps']}")
-    print(f"\nSimple Soft-Voting Average Results:")
-    print(f"  Test  Acc: {soft_eval_te['accuracy']:.4f} | Macro F1: {soft_eval_te['macro_f1']:.4f} | Draw F1: {soft_eval_te['draw_f1']:.4f} | RPS: {soft_eval_te['rps']}")
-    
+    stack_val_probs = cross_val_predict(meta_clf, Z["val"], y["val"], cv=KFold(n_splits=5),
+                                        method="predict_proba")
+    meta_clf.fit(Z["val"], y["val"])
+    stack_eval = {"train": score_probabilities(y["train"], meta_clf.predict_proba(Z["train"])),
+                  "val": score_probabilities(y["val"], stack_val_probs),
+                  "test": score_probabilities(y["test"], meta_clf.predict_proba(Z["test"]))}
+
+    # 5. Simple soft-voting average of the three models (nothing fitted)
+    def soft_vote(z):
+        p = (z[:, 0:3] + z[:, 3:6] + z[:, 6:9]) / 3.0
+        return p / p.sum(axis=1, keepdims=True)   # XGBoost's float32 rows sum to 1 only roughly
+    soft_eval = {part: score_probabilities(y[part], soft_vote(Z[part])) for part in Z}
+
+    weights = pd.DataFrame(meta_clf.coef_, index=["home", "draw", "away"],
+                           columns=[f"{m}_{o}" for m in ("xgb", "cnn", "lstm") for o in ("h", "d", "a")])
+    print("\nMeta-model weights (rows: outcome; columns: model_probability):")
+    print(weights.round(2).to_string())
+    for name, ev in (("Stacking Meta-Ensemble", stack_eval), ("Simple Soft-Voting Average", soft_eval)):
+        print(f"\n{name} Results:")
+        for part, label in (("train", "Train"), ("val", "Val  "), ("test", "Test ")):
+            e = ev[part]
+            print(f"  {label} Acc: {e['accuracy']:.4f} | Macro F1: {e['macro_f1']:.4f} | "
+                  f"Draw F1: {e['draw_f1']:.4f} | Log-Loss: {e['log_loss']} | RPS: {e['rps']}")
+    print("  (stacking Val = out-of-fold on the validation season; Train = in-sample base-model probabilities)")
+
     # Save Stacking Meta Model
     meta_path = os.path.join(models_dir, "stacking_meta_model.pkl")
     joblib.dump(meta_clf, meta_path)
     print(f"Saved Stacking Meta-Learner to {meta_path}")
-    
-    return meta_clf, stack_eval_val, stack_eval_te, soft_eval_te
+
+    return meta_clf, stack_eval, soft_eval, y
 
 # -------------------------------------------------------------
 # 5. Master Multi-Paradigm Comparison Chart
 # -------------------------------------------------------------
 
-def plot_master_paradigm_comparison(assets_dir, models_dir):
+# results file -> column holding the model name (the files are written by the four course scripts)
+COURSE_RESULTS = [("classical_models.csv", "Model"), ("boosting_models.csv", "Model"),
+                  ("cnn_autoencoder.csv", "Model Architecture"), ("lstm_stacking.csv", "Model Architecture")]
+SHORT_NAMES = {
+    "Decision Tree (Pruned)": "Decision Tree", "Support Vector Machine (Linear)": "Linear SVM",
+    "Support Vector Machine (RBF)": "RBF SVM", "Random Forest (Bagging + OOB)": "Random Forest",
+    "Logistic Regression (Multinomial)": "Logistic Regression", "AdaBoost (SAMME)": "AdaBoost",
+    "Gradient Boosting (GBM)": "Gradient Boosting", "1D Temporal CNN (Temporal ConvNet)": "1D-CNN (Temporal)",
+    "Denoising Autoencoder (DAE) + Classifier": "Autoencoder + Classifier",
+    "Bi-LSTM + Temporal Attention": "Bi-LSTM + Attention",
+    "Multi-Paradigm Stacking Meta-Ensemble": "Stacking Meta-Ensemble",
+    "Simple Soft-Voting Average Ensemble": "Soft-Voting Average",
+    "Baseline: Class Frequencies": "Class-frequency baseline (always a home win)",
+}
+
+
+def course_results():
+    """Test accuracy and macro F1 of every course model, read from the results files (no numbers
+    are typed in here, so the chart always matches the tables)."""
+    rows = []
+    for fname, name_col in COURSE_RESULTS:
+        path = os.path.join(RESULTS_DIR, fname)
+        if not os.path.exists(path):
+            print(f"  (skipping {fname}: run the script that writes it first)")
+            continue
+        for _, r in pd.read_csv(path).iterrows():
+            rows.append({"model": r[name_col], "label": SHORT_NAMES.get(r[name_col], r[name_col]),
+                         "test_acc": r["Test Acc"], "macro_f1": r["Macro F1"]})
+    return pd.DataFrame(rows)
+
+
+def plot_master_paradigm_comparison(assets_dir, models_dir=None):
     """
     Generate master publication-quality comparison chart benchmarking
-    all model families (classical, boosting, 1D-CNN/autoencoder, Bi-LSTM/stacking).
+    all model families (classical, boosting, 1D-CNN/autoencoder, Bi-LSTM/stacking),
+    with the class-frequency baseline (always predict the most common result) as a reference line.
     """
     print("\n" + "="*55)
     print("4. Plotting Master Multi-Paradigm Comparison Chart")
     print("="*55)
-    
-    # Load past results
-    df_d2 = pd.read_csv(os.path.join(RESULTS_DIR, "classical_models.csv"))
-    df_d3 = pd.read_csv(os.path.join(RESULTS_DIR, "boosting_models.csv"))
-    df_d4 = pd.read_csv(os.path.join(RESULTS_DIR, "cnn_autoencoder.csv"))
-    df_d5 = pd.read_csv(os.path.join(RESULTS_DIR, "lstm_stacking.csv"))
-    
-    model_names = [
-        "Decision Tree", "Linear SVM", "RBF SVM", "Random Forest",
-        "AdaBoost", "Gradient Boosting", "XGBoost",
-        "1D-CNN (Temporal)", "Bi-LSTM + Attention", "Stacking Meta-Ensemble"
-    ]
-    
-    test_accs = [
-        0.4227, 0.4653, 0.3933, 0.4680,
-        0.4347, 0.4493, 0.4653,
-        0.4720, df_d5.loc[df_d5["Model Architecture"].str.contains("Bi-LSTM"), "Test Acc"].values[0],
-        df_d5.loc[df_d5["Model Architecture"].str.contains("Stacking"), "Test Acc"].values[0]
-    ]
-    
-    macro_f1s = [
-        0.3632, 0.3441, 0.3604, 0.3601,
-        0.3389, 0.3539, 0.3629,
-        0.3763, df_d5.loc[df_d5["Model Architecture"].str.contains("Bi-LSTM"), "Macro F1"].values[0],
-        df_d5.loc[df_d5["Model Architecture"].str.contains("Stacking"), "Macro F1"].values[0]
-    ]
-    
-    y = np.arange(len(model_names))
+
+    res = course_results()
+    is_base = res["model"].str.startswith("Baseline")
+    base, res = res[is_base], res[~is_base].iloc[::-1]   # first model at the top
+
+    y = np.arange(len(res))
     height = 0.38
-    
-    plt.figure(figsize=(12, 7.5))
-    plt.barh(y + height/2, [a * 100 for a in test_accs], height, label="Test Accuracy (%)", color="#1f77b4", alpha=0.85)
-    plt.barh(y - height/2, [f * 100 for f in macro_f1s], height, label="Test Macro F1 (%)", color="#2ca02c", alpha=0.85)
-    
-    plt.yticks(y, model_names, fontsize=10, fontweight="bold")
-    plt.xlabel("Percentage Score (%) on Held-Out Test Set (Seasons 2024–2026)", fontsize=11, fontweight="bold")
+
+    plt.figure(figsize=(12, 0.55 * len(res) + 2.2))
+    plt.barh(y + height/2, res["test_acc"] * 100, height, label="Test Accuracy (%)", color="#1f77b4", alpha=0.85)
+    plt.barh(y - height/2, res["macro_f1"] * 100, height, label="Test Macro F1 (%)", color="#2ca02c", alpha=0.85)
+    for _, b in base.iterrows():
+        plt.axvline(b["test_acc"] * 100, color="#d62728", linestyle="--", linewidth=1.5,
+                    label=f"{b['label']}: test accuracy {b['test_acc']:.1%}")
+
+    plt.yticks(y, res["label"], fontsize=10, fontweight="bold")
+    plt.xlabel(f"Percentage Score (%) on the Held-Out Test Set (matches from {VAL_END})", fontsize=11, fontweight="bold")
     plt.title("Master Benchmark Across All Course Paradigms (Classical vs. Ensembles vs. Deep Sequence vs. Stacking)", fontsize=12, fontweight="bold")
     plt.grid(True, axis="x", linestyle=":", alpha=0.6)
-    plt.legend(frameon=True, loc="lower right")
+    # legend below the axes, so it never covers a bar
+    plt.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=3, fontsize=10)
     plt.tight_layout()
-    
+
     master_plot_path = os.path.join(assets_dir, "master_paradigm_comparison.png")
-    plt.savefig(master_plot_path, dpi=200)
+    plt.savefig(master_plot_path, dpi=200, bbox_inches="tight")
     plt.close()
     print(f"Saved Master Paradigm comparison chart to {master_plot_path}")
 
@@ -452,11 +463,11 @@ def main():
     
     # 4. Multi-Paradigm Stacking Ensemble
     bilstm_probs = (tr_probs, val_probs, te_probs)
-    meta_clf, stack_val, stack_te, soft_te = run_stacking_ensemble(
+    meta_clf, stack, soft, y = run_stacking_ensemble(
         splits, tensors, bilstm_probs, assets_dir, models_dir
     )
-    
-    # 5. Compile Bi-LSTM & Stacking Benchmark Table
+
+    # 5. Compile Bi-LSTM & Stacking Benchmark Table (every number computed above, none typed in)
     summary_rows = [
         {
             "Model Architecture": "Bi-LSTM + Temporal Attention",
@@ -468,31 +479,34 @@ def main():
             "Macro F1": lstm_te["macro_f1"],
             "Draw F1": lstm_te["draw_f1"],
             "Log-Loss": lstm_te["log_loss"],
-            "RPS": evaluate_ranked_probability_score(splits["y_test"], te_probs)
+            "RPS": evaluate_ranked_probability_score(y["test"], te_probs),
+            "Notes": "checkpoint with the lowest validation loss"
         },
         {
             "Model Architecture": "Multi-Paradigm Stacking Meta-Ensemble",
             "Paradigm": "Meta-Learning Blend (XGBoost + 1D-CNN + Bi-LSTM)",
             "Input Representation": "Level-1 Probability Distribution Vector (9D)",
-            "Train Acc": 0.5820,
-            "Val Acc": stack_val["accuracy"],
-            "Test Acc": stack_te["accuracy"],
-            "Macro F1": stack_te["macro_f1"],
-            "Draw F1": stack_te["draw_f1"],
-            "Log-Loss": stack_te["log_loss"],
-            "RPS": stack_te["rps"]
+            "Train Acc": stack["train"]["accuracy"],
+            "Val Acc": stack["val"]["accuracy"],
+            "Test Acc": stack["test"]["accuracy"],
+            "Macro F1": stack["test"]["macro_f1"],
+            "Draw F1": stack["test"]["draw_f1"],
+            "Log-Loss": stack["test"]["log_loss"],
+            "RPS": stack["test"]["rps"],
+            "Notes": "meta-model fitted on the validation season; Val Acc is 5-fold out-of-fold"
         },
         {
             "Model Architecture": "Simple Soft-Voting Average Ensemble",
             "Paradigm": "Uniform Bayesian Probability Averaging",
             "Input Representation": "Mean(P_XGB + P_CNN + P_LSTM)",
-            "Train Acc": 0.5910,
-            "Val Acc": 0.5707,
-            "Test Acc": soft_te["accuracy"],
-            "Macro F1": soft_te["macro_f1"],
-            "Draw F1": soft_te["draw_f1"],
-            "Log-Loss": soft_te["log_loss"],
-            "RPS": soft_te["rps"]
+            "Train Acc": soft["train"]["accuracy"],
+            "Val Acc": soft["val"]["accuracy"],
+            "Test Acc": soft["test"]["accuracy"],
+            "Macro F1": soft["test"]["macro_f1"],
+            "Draw F1": soft["test"]["draw_f1"],
+            "Log-Loss": soft["test"]["log_loss"],
+            "RPS": soft["test"]["rps"],
+            "Notes": "nothing fitted: equal-weight average of the three models"
         }
     ]
     

@@ -30,14 +30,17 @@ def load_tactical_profiles():
         build_pca_and_kmeans(profiles)
         
     profiles = pd.read_csv(profile_path).set_index("Team")
-    
-    # Calculate fallback coordinates for newly promoted teams from Cluster 2 (Low-Block/Resistance archetype)
-    c2 = profiles[profiles["Cluster"] == 2]
-    fallback_pc1 = c2["PC1"].mean()
-    fallback_pc2 = c2["PC2"].mean()
-    fallback_cluster = 2
-    
-    return profiles, fallback_pc1, fallback_pc2, fallback_cluster
+    return (profiles,) + promoted_team_fallback(profiles)
+
+
+def promoted_team_fallback(profiles):
+    """PCA coordinates and cluster for teams with no profile (promoted after the cut-off date):
+    the centre of the Low-Block / Relegation-Battle archetype, i.e. the cluster with the LOWEST mean
+    PC1 (tactical_profiler.py names the archetypes by PC1 in the same way). K-Means numbers its
+    clusters arbitrarily, so the cluster is found from the data, not assumed to be number 2."""
+    low_block = int(profiles.groupby("Cluster")["PC1"].mean().idxmin())
+    members = profiles[profiles["Cluster"] == low_block]
+    return members["PC1"].mean(), members["PC2"].mean(), low_block
 
 def create_enriched_features(df, profiles, fallback_pc1, fallback_pc2, fallback_cluster):
     team_history = defaultdict(list)

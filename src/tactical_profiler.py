@@ -30,8 +30,12 @@ def load_all_raw_matches(raw_dir=None):
 
 def extract_team_tactical_profiles(df, end_date=TRAIN_END):
     """
-    Extract multi-dimensional tactical metrics strictly from training period (Date < end_date)
-    to guarantee zero data leakage.
+    Extract multi-dimensional tactical metrics strictly from training period (Date < end_date).
+    This keeps validation and test matches (on or after end_date) free of leakage, but it does NOT
+    for training matches: each profile averages ALL of a team's matches before end_date, so a
+    training match's tactical features include its own result and later results (goal difference,
+    conversion rate, ...). check_leakage.py flags this as a known leak; the walk-forward evaluation
+    therefore uses the rolling style vectors of style_vectors.py instead.
     """
     train_df = df[df["Date"] < end_date].copy()
     teams = sorted(train_df["HomeTeam"].unique())

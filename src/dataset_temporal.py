@@ -29,7 +29,13 @@ def load_temporal_splits(include_tactical=True):
     - Val:   TRAIN_END <= Date < VAL_END
     - Test:  Date >= VAL_END
     (TRAIN_END / VAL_END are set in config.yaml)
-    StandardScaler is fitted strictly on Train to guarantee zero data leakage.
+    The StandardScaler is fitted on Train only. Note: the static tactical features (include_tactical)
+    are team profiles averaged over every match before TRAIN_END, so for TRAINING matches they contain
+    the match's own result and later ones (check_leakage.py flags this); validation and test matches
+    only see earlier data.
+    keys_train / keys_val / keys_test give (Date, HomeTeam, AwayTeam) for every row, so predictions
+    from other inputs (e.g. the sequence tensors of train_cnn_autoencoder.py) can be joined by match
+    rather than by row position.
     """
     df = pd.read_csv(FEATURES_TACTICAL)
     df["Date"] = pd.to_datetime(df["Date"])
@@ -72,10 +78,15 @@ def load_temporal_splits(include_tactical=True):
     scaler_path = os.path.join(MODELS_DIR, "temporal_scaler.pkl")
     joblib.dump(scaler, scaler_path)
     
+    def keys(mask):
+        part = df.loc[mask, ["Date", "HomeTeam", "AwayTeam"]]
+        return list(zip(part["Date"], part["HomeTeam"], part["AwayTeam"]))
+
     split_data = {
         "X_train": X_train, "y_train": y_train,
         "X_val": X_val, "y_val": y_val,
         "X_test": X_test, "y_test": y_test,
+        "keys_train": keys(train_mask), "keys_val": keys(val_mask), "keys_test": keys(test_mask),
         "feature_cols": feature_cols,
         "scaler": scaler,
         "train_dates": (df.loc[train_mask, "Date"].min(), df.loc[train_mask, "Date"].max()),

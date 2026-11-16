@@ -3,7 +3,7 @@
   --sheet: #ffffff;
   --ink: #12261d;
   --ink-2: #4c5c53;
-  --ink-3: #7a877f;
+  --ink-3: #616c65;   /* 5.5:1 on white and 4.9:1 on the page; small text needs 4.5:1 (WCAG AA) */
   --line: #d3dad4;
   --home: #1f4fd1;
   --away: #b0175b;
@@ -44,6 +44,19 @@ button, select, input { font: inherit; color: inherit; }
 a { color: var(--home); text-underline-offset: 3px; }
 
 .kit { display: inline-block; flex: none; vertical-align: middle; }
+
+/* read out by screen readers, not shown */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* ---------------------------------------------------------------- hero: the pitch */
 .hero {
@@ -155,6 +168,9 @@ a { color: var(--home); text-underline-offset: 3px; }
 }
 
 .tabs button[aria-selected="true"] { background: var(--sheet); color: var(--ink); box-shadow: 0 1px 2px rgba(18, 38, 29, 0.12); }
+
+/* a column that may shrink, so the match list still scrolls inside the sticky rail */
+.tab-panel { display: flex; flex-direction: column; min-height: 0; }
 
 .controls { display: grid; gap: 10px; margin: 16px 0 8px; }
 

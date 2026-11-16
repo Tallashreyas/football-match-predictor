@@ -30,7 +30,9 @@ def run_adaboost_with_tracking(X_train, y_train, X_val, y_val, X_test, y_test, n
     """
     Train AdaBoost and explicitly log:
     - Base learner error rate: epsilon_t = sum(w_i * I(h_t(x_i) != y_i))
-    - Estimator weight / step size: alpha_t = 0.5 * ln((1 - epsilon_t) / epsilon_t) + ln(K - 1)
+    - Estimator weight / step size (multi-class SAMME, as in scikit-learn):
+          alpha_t = eta * [ln((1 - epsilon_t) / epsilon_t) + ln(K - 1)],  eta = learning rate
+      alpha_t > 0 needs epsilon_t < 1 - 1/K (random guessing among K = 3 classes is 2/3, not 1/2)
     - Sample weight distribution dynamics: w_i^(t+1)
     - Staged training and validation loss across iterations.
     """
@@ -83,9 +85,12 @@ def run_adaboost_with_tracking(X_train, y_train, X_val, y_val, X_test, y_test, n
     # Plot AdaBoost Alpha Dynamics & Sample Weight Dispersion
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
     
-    ax1.plot(range(1, n_estimators + 1), alpha_history, color="#1f77b4", linewidth=2, label=r"Estimator Weight $\alpha_t = \frac{1}{2}\ln(\frac{1-\epsilon_t}{\epsilon_t}) + \ln(K-1)$")
+    eta = ada.learning_rate
+    ax1.plot(range(1, n_estimators + 1), alpha_history, color="#1f77b4", linewidth=2,
+             label=r"Estimator Weight $\alpha_t = \eta\,[\ln(\frac{1-\epsilon_t}{\epsilon_t}) + \ln(K-1)]$, $\eta$ = " + f"{eta}")
     ax1.plot(range(1, n_estimators + 1), error_history, color="#d62728", linestyle="--", linewidth=1.8, label=r"Weighted Error $\epsilon_t$")
-    ax1.axhline(0.5, color="gray", linestyle=":", alpha=0.5, label=r"Random Guess Threshold $\epsilon = 0.5$")
+    ax1.axhline(1 - 1 / K, color="gray", linestyle=":", alpha=0.8,
+                label=r"Random Guess Threshold $\epsilon = 1 - 1/K$ = " + f"{1 - 1 / K:.3f} (K = {K})")
     ax1.set_title("AdaBoost Step Size Dynamics across Rounds", fontsize=11, fontweight="bold")
     ax1.set_xlabel("Boosting Round (t)", fontsize=10, fontweight="bold")
     ax1.set_ylabel("Metric Value", fontsize=10, fontweight="bold")

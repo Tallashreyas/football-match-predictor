@@ -11,16 +11,23 @@ Endpoints
   GET  /api/match/{id}                one past match: forecast with/without news, absences, drivers
   GET  /api/match/{id}/brief          grounded LLM match brief (template if Ollama is off)
   GET  /api/upcoming                  the prepared upcoming round (data/live/upcoming.json)
-  POST /api/upcoming/refresh          fetch the latest team news and forecast the round (1-3 min)
+  POST /api/upcoming/refresh          fetch the latest team news and forecast the round (1-3 min);
+                                      ?as_of=YYYY-MM-DD replays a past date, ?rules=true skips the LLM
   GET  /api/upcoming/{key}/brief      match brief for an upcoming match
+
+The page is served by this app (same origin), so the API sends no CORS headers and other websites
+cannot read its answers. POST /api/upcoming/refresh also needs the header
+X-Requested-With: football-app, which the page sends: a form or script on another website cannot
+add it (the browser would first ask this app for permission, which it never gives), so visiting
+such a site cannot start a refresh.
 """
 import os
 import sys
 import threading
+from datetime import datetime
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -30,8 +37,8 @@ import app_service as S  # noqa: E402
 import match_brief as B  # noqa: E402
 
 app = FastAPI(title="Team-news-aware match forecasts", version="2.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+REFRESH_HEADER = "football-app"     # value of X-Requested-With that the page sends with a refresh
 _data = None
 _refresh_lock = threading.Lock()
 
@@ -67,7 +74,7 @@ def matches(season: Optional[int] = None, team: Optional[str] = None):
 def match(match_id: int):
     try:
         return data().match_detail(match_id)
-    except KeyError as e:
+    except S.NotFound as e:          # only an unknown id is a 404; any other error is a bug (500)
         raise HTTPException(status_code=404, detail=str(e.args[0]))
 
 
@@ -75,7 +82,7 @@ def match(match_id: int):
 def match_brief(match_id: int, llm: bool = True):
     try:
         m = data().match_detail(match_id)
-    except KeyError as e:
+    except S.NotFound as e:
         raise HTTPException(status_code=404, detail=str(e.args[0]))
     return B.get_brief(match_id, S.brief_facts(m), use_llm=llm)
 
@@ -85,8 +92,21 @@ def upcoming():
     return data().upcoming()
 
 
+def is_date(text):
+    """True only for a real date written as YYYY-MM-DD (not 2026-2-21, 20260221 or 2026-02-30)."""
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").strftime("%Y-%m-%d") == text
+    except ValueError:
+        return False
+
+
 @app.post("/api/upcoming/refresh")
-def upcoming_refresh(as_of: Optional[str] = None, rules: bool = False):
+def upcoming_refresh(as_of: Optional[str] = None, rules: bool = False,
+                     x_requested_with: Optional[str] = Header(None)):
+    if x_requested_with != REFRESH_HEADER:
+        raise HTTPException(status_code=403, detail=f"A refresh needs the header X-Requested-With: {REFRESH_HEADER}")
+    if as_of is not None and not is_date(as_of):
+        raise HTTPException(status_code=422, detail="as_of must be a date written as YYYY-MM-DD")
     import live
     if not _refresh_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A refresh is already running")
@@ -100,7 +120,7 @@ def upcoming_refresh(as_of: Optional[str] = None, rules: bool = False):
 def upcoming_brief(key: str, llm: bool = True):
     try:
         m = data().upcoming_detail(key)
-    except KeyError as e:
+    except S.NotFound as e:
         raise HTTPException(status_code=404, detail=str(e.args[0]))
     return B.get_brief(key, S.brief_facts(m), use_llm=llm)
 

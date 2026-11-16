@@ -15,8 +15,8 @@ rules that keep information from after kickoff out of every feature.
 | Question | Answer |
 |---|---|
 | Can a small local LLM read the team news? | Yes: F1 **0.985** against 313 hand-labelled names (prompt v1: 0.580). On this templated text a rule-based parser is perfect too. |
-| Is the LLM needed? | Only for less structured text: on the same news rewritten without field labels, the rules find **no** absences while the 3B LLM still finds about **90%** of them, but often gets their status wrong (status F1 0.49 to 0.56). The 7B model (qwen2.5:7b) reaches F1 **0.88** (0.98 on names alone) and no longer lists substitutes as missing, at about 3× the time per block. See `results/extraction_robustness.csv`. |
-| Does the betting market react to the absences? | Yes: the Absence Impact Score gap correlates **r = 0.19** (95% CI 0.12 to 0.26) with how the odds move from the pre-match to the closing price, in every season. Raw absence counts: r = 0.10. |
+| Is the LLM needed? | Only for less structured text: on the same news rewritten without field labels, the rules find **no** absences while the 3B LLM still finds about **90%** of them (name-only recall 0.89 to 0.91), but often gets their status wrong (status F1 0.49 to 0.56). The 7B model (qwen2.5:7b) reaches F1 **0.88** (0.98 on names alone) and no longer lists substitutes as missing, at about 3× the time per block. See `results/extraction_robustness.csv`. |
+| Does the betting market react to the absences? | Yes: the Absence Impact Score gap correlates **r = 0.19** (95% CI 0.12 to 0.26) with how the odds move from the pre-match to the closing price; positive in every season (r = 0.05 in 2022-23, 0.15 to 0.27 since). Raw absence counts: r = 0.10. |
 | Does team news improve forecasts of the results? | Not detectably: adding it to the statistics model or to the bookmakers' odds changes the ranked probability score (RPS) by less than 0.001 on 864 test matches. |
 | How good is the statistics model? | RPS 0.2037 on 1,495 walk-forward test matches, 0.006 behind the bookmakers' pre-match odds (0.1973). |
 
@@ -54,10 +54,12 @@ Guardian team news and forecasts each fixture with the final model (`models/fina
 | `run_news_eval.bat` | Tests 1 and 2, extraction accuracy, SHAP values, calibration, final model | `results/news_*.csv`, `models/final_model.json`, `assets/*.png` |
 | `run_app.bat` | Starts the web app at http://127.0.0.1:8000 (API docs at `/docs`) | |
 | `update_upcoming.bat` | Prepares the upcoming round for the app | `data/live/upcoming.json` |
+| `run_tests.bat` | Runs the automated tests (synthetic data, no downloads, under a minute) | |
 
 Optional: `run_extraction_experiments.bat` runs the extraction experiments (free-text robustness,
-qwen2.5:3b vs 7b, agreement between two sets of labels) and writes `results/extraction_robustness.csv`
-and `results/label_agreement.csv`. The model-size comparison needs `ollama pull qwen2.5:7b` (about
+qwen2.5:3b vs 7b, agreement between two sets of labels) and writes `results/extraction_robustness.csv`.
+It also creates an empty second label sheet; `results/label_agreement.csv` is written only once that
+sheet has been filled in independently. The model-size comparison needs `ollama pull qwen2.5:7b` (about
 15 s per block on a 4 GB laptop GPU). The scripts write their logs to `logs/`.
 `write_briefs.bat` writes and checks the LLM match briefs for 30 matches and the latest round, so the
 app shows them at once (`results/brief_checks.csv`).
@@ -67,6 +69,21 @@ All settings, including the random seed, are in `config.yaml`.
 
 Replay a past weekend through the live pipeline and check it against the evaluation (no downloads):
 `python src/live.py --as-of 2026-02-21 --check`
+
+## Tests
+
+`run_tests.bat` (or `python -m unittest discover -s tests -v`) runs 109 automated tests in under a
+minute. They use small synthetic leagues and hand-made team-news text, so they need no downloads,
+no API key and no Ollama, and they never change `data/`, `results/` or `models/`. They check:
+
+- **Scoring rules:** RPS, log-loss, Brier and calibration error against values worked out by hand.
+- **No leakage on unseen data:** form, Elo, Dixon–Coles and rolling-style features of a match do not
+  change when its own result and everything after it are scrambled (with a canary that must fail).
+- **Team news:** the rule parser on the Guardian template and its quirks, UK kickoff times to UTC, the
+  LLM hallucination guard, name matching to FPL players, and the Absence Impact Score window.
+- **Models:** the team-news shift returns the base forecast when it has no features, recovers a known
+  effect from simulated matches, and the exported final model agrees with scikit-learn and its SHAP
+  values add up exactly.
 
 ## How the evaluation stays honest
 
@@ -79,6 +96,26 @@ Replay a past weekend through the live pipeline and check it against the evaluat
 - **Benchmarks:** bookmaker odds (margin removed), Elo and a Dixon–Coles goals model.
 - **Paired bootstrap intervals** (2,000 resamples) for every comparison.
 
+## Course benchmarks (fixed split)
+
+`run_pipeline.bat` also trains the model families from the course on one chronological split: training
+before 1 July 2023, validation 2023-24, and 750 test matches from 1 July 2024. Results are in
+`results/classical_models.csv`, `boosting_models.csv`, `cnn_autoencoder.csv` and `lstm_stacking.csv`,
+summarised in `assets/master_paradigm_comparison.png`.
+
+- **Reference points:** always predicting a home win is right 41.7% of the time on the test matches, and a
+  plain logistic regression 46.8%. The course models range from 39.3% (RBF SVM, below the always-home
+  baseline) to 47.3% (autoencoder + classifier). With 750 matches a 95% interval for an accuracy near 47%
+  is about ±3.6 points, so most of these differences are noise.
+- **Ensembles:** XGBoost uses the tabular features, while the 1D-CNN and Bi-LSTM use match sequences. Their
+  forecasts are joined by date and teams before they are combined. The stacking meta-model is fitted on the
+  validation season, so its validation score is computed out-of-fold. On the test matches, the plain
+  average of the three models (RPS 0.2198) scores slightly better than the stacked model (0.2218).
+- **Known leak:** these models use static tactical profiles averaged over every match before 1 July 2023.
+  For *training* matches, the profiles include the match's own result (`src/check_leakage.py` flags this),
+  so training accuracies and the feature-importance charts overstate the tactical features. Validation and
+  test matches are not affected. The walk-forward evaluation above does not use these features.
+
 ## Project layout
 
 | Area | Files |
@@ -89,13 +126,14 @@ Replay a past weekend through the live pipeline and check it against the evaluat
 | News tests and explanations | `src/evaluate_news.py`, `src/explain_model.py` |
 | App | `api/app.py`, `src/app_service.py`, `src/match_brief.py`, `src/live.py`, `web/` |
 | Course benchmarks (fixed split; kept for reference) | `src/train_classical_models.py`, `src/train_boosting_models.py`, `src/train_cnn_autoencoder.py`, `src/train_lstm_stacking.py`, `src/dataset_temporal.py`, `src/feature_engineering_tactical.py` |
+| Tests | `tests/` (run with `run_tests.bat`) |
 | Settings and labels | `config.yaml`, `data/labels/team_news_label_sheet.csv` |
 
 ## Limitations
 
 - One league, one news source and about 1,050 matches with team news, so small effects are hard to detect.
 - The Guardian's team news follows a fixed template, where rules are perfect. On free text the 3B LLM mixes up statuses and lists substitutes as missing; qwen2.5:7b fixes most of that but still gets about one status in ten wrong, and models larger than 7B are untested.
-- The gold-standard labels were first written with an AI assistant; the author is re-labelling them independently (`data/labels/`).
+- The gold-standard labels were first written with an AI assistant; the author is re-labelling them independently (`data/labels/`), so no inter-annotator agreement is reported yet.
 - Predicted line-ups miss late fitness tests and rotation; the doubtful weight (0.5) and the 10-match window were not tuned.
 
 ## Data sources and licences

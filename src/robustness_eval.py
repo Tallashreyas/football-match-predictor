@@ -247,6 +247,9 @@ def score(pairs, name):
             "precision": round(tp / (tp + fp), 3) if tp + fp else 1.0,
             "recall": round(tp / (tp + fn), 3) if tp + fn else 1.0,
             "f1": round(f1(tp, fp, fn), 3), "f1_name_only": round(f1(tp_any, fp_any, fn_any), 3),
+            # name only = the right player found, whatever status (injured, doubtful, ...) it was given
+            "precision_name_only": round(tp_any / (tp_any + fp_any), 3) if tp_any + fp_any else 1.0,
+            "recall_name_only": round(tp_any / (tp_any + fn_any), 3) if tp_any + fn_any else 1.0,
             "seconds_per_block": round(sum(secs) / len(secs), 2) if secs else None,
             "names_dropped_by_guard": sum(rec.get("dropped", 0) for _, rec in pairs)}
 

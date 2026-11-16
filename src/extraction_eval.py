@@ -94,6 +94,18 @@ def prf(gold_sets, pred_sets):
             "f1": round(2 * p * r / (p + r), 3) if p + r else 0.0}
 
 
+def looks_copied(author, first):
+    """True if every row of the second sheet has exactly the same label cells AND notes as the
+    first sheet. Two people labelling independently almost never write identical free-text
+    notes, so this means the sheet was copied and the agreement would be meaningless."""
+    cols = CATEGORIES + ["notes"]
+    both = author.merge(first, on=["match_id", "side"], suffixes=("_a", "_f"))
+    if both.empty or "notes" not in author.columns or "notes" not in first.columns:
+        return False
+    same = all((both[f"{c}_a"].str.strip() == both[f"{c}_f"].str.strip()).all() for c in cols)
+    return same and (both["notes_a"].str.strip() != "").any()
+
+
 def agreement(author, first):
     """How far the first labels agree with the author's (author = reference), per category."""
     both = author.merge(first, on=["match_id", "side"], suffixes=("_author", "_first"))
@@ -163,6 +175,12 @@ def evaluate():
         author = read_labels(AUTHOR_SHEET)
         if author.empty:
             print(f"\n{AUTHOR_SHEET}: no rows marked done yet.")
+            return
+        if looks_copied(author, labelled):
+            print(f"\nWARNING: {AUTHOR_SHEET} has exactly the same labels AND notes as the first sheet in "
+                  f"every row, so it looks copied, not independently labelled. Inter-annotator agreement "
+                  f"is NOT computed. Create a fresh empty sheet (delete the file, then run with "
+                  f"--make-author-sheet) and fill it in without looking at the first labels.")
             return
         agree = agreement(author, labelled)
         agree.to_csv(os.path.join(RESULTS_DIR, "label_agreement.csv"), index=False)

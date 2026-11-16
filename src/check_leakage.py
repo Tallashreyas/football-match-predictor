@@ -35,7 +35,7 @@ import pandas as pd
 import os
 
 from config import SEED, TRAIN_END, RESULTS_DIR
-from feature_engineering_tactical import create_enriched_features
+from feature_engineering_tactical import create_enriched_features, promoted_team_fallback
 from match_table import load_matches, form_features, market_probabilities
 from ratings import elo_features, dixon_coles_features
 from style_vectors import rolling_style
@@ -61,8 +61,7 @@ def _tactical_static(matches, target_ids):
     with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as tmp:
         profiles = extract_team_tactical_profiles(matches, end_date=TRAIN_END)
         profiles, *_ = build_pca_and_kmeans(profiles, assets_dir=tmp, models_dir=tmp)
-    c2 = profiles[profiles["Cluster"] == 2]
-    feats = create_enriched_features(matches, profiles, c2["PC1"].mean(), c2["PC2"].mean(), 2)
+    feats = create_enriched_features(matches, profiles, *promoted_team_fallback(profiles))
     keyed = matches.reset_index()[["match_id", "Date", "HomeTeam", "AwayTeam"]].merge(
         feats, on=["Date", "HomeTeam", "AwayTeam"], how="left").set_index("match_id")
     cols = ["home_pc1", "home_pc2", "away_pc1", "away_pc2", "home_cluster", "away_cluster",

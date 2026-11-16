@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from config import CFG, MODELS_DIR, PROCESSED_DIR, RESULTS_DIR, ROOT
+from match_news import BLOCKS_META_PATH, BLOCKS_PATH
 from match_table import MATCH_TABLE
 
 OUT = ["home", "draw", "away"]
@@ -111,6 +112,11 @@ def probs_dict(p):
     return {o: float(v) for o, v in zip(OUT, p)}
 
 
+class NotFound(KeyError):
+    """An unknown match id or upcoming key (the API answers 404). Any other KeyError is a bug and
+    stays a server error; this is still a KeyError, so callers that catch KeyError keep working."""
+
+
 class AppData:
     """Loads the evaluation outputs once and answers the API's questions."""
 
@@ -122,7 +128,12 @@ class AppData:
         self.news = feats.set_index(["match_id", "side"])
         llm_path = os.path.join(PROCESSED_DIR, "team_news_llm.csv")
         self.llm = pd.read_csv(llm_path).set_index(["match_id", "side"]) if os.path.exists(llm_path) else None
-        self.blocks = pd.read_csv(os.path.join(PROCESSED_DIR, "team_news_blocks.csv")).set_index(["match_id", "side"])
+        # team_news_blocks.csv holds the Guardian article text and stays local (.gitignore); a fresh
+        # clone has the same rows without the text, which is all the app needs (article link and time,
+        # rule-based lists). With neither file the app still works, without article links.
+        path = next((p for p in (BLOCKS_PATH, BLOCKS_META_PATH) if os.path.exists(p)), None)
+        self.blocks = (pd.read_csv(path, usecols=lambda c: c != "block_text").set_index(["match_id", "side"])
+                       if path else None)
         self.variant = "ais_llm" if "stats:ais_llm|home" in self.pred.columns else "ais_rules"
         self.prefix = "llm_" if self.variant == "ais_llm" else ""
         with open(os.path.join(MODELS_DIR, "final_model.json"), encoding="utf-8") as f:
@@ -166,18 +177,29 @@ class AppData:
             return None
 
     def _lists(self, mid, side):
-        """Absence lists from the LLM extraction (rule-based parser as fallback)."""
+        """Absence lists from the LLM extraction (rule-based parser as fallback, empty without either)."""
         if self.prefix == "llm_" and self.llm is not None and (mid, side) in self.llm.index:
             row, src = self.llm.loc[(mid, side)], "llm"
-        else:
+        elif self.blocks is not None and (mid, side) in self.blocks.index:
             row, src = self.blocks.loc[(mid, side)], "rules"
+        else:
+            return {s: [] for s in STATUS_ORDER}
         return {s: json.loads(row[f"{src}_{s}"]) if isinstance(row[f"{src}_{s}"], str) else []
                 for s in STATUS_ORDER}
+
+    def _article(self, mid):
+        """Link and publication time of the team-news article (None without a blocks file)."""
+        if self.blocks is None or (mid, "home") not in self.blocks.index:
+            return {"article_url": None, "published": None, "hours_before_kickoff": None}
+        blk = self.blocks.loc[(mid, "home")]
+        return {"article_url": GUARDIAN_URL + str(blk["article_id"]),
+                "published": str(blk["first_published"])[:16],
+                "hours_before_kickoff": float(blk["hours_before_kickoff"])}
 
     def match_detail(self, mid):
         mid = int(mid)
         if mid not in self.pred.index:
-            raise KeyError(f"match {mid} is not in the evaluated matches with team news")
+            raise NotFound(f"match {mid} is not in the evaluated matches with team news")
         r = self.table.loc[mid]
         home, away = r["HomeTeam"], r["AwayTeam"]
         sv = self.shap.loc[mid]
@@ -186,7 +208,6 @@ class AppData:
         feats = sv[[c for c in sv.index if c.startswith("f:")]].rename(lambda c: c[2:])
         expl = explain_groups(groups, news_term, home, away, feats)
         expl["baseline"] = float(sv["baseline"])
-        blk = self.blocks.loc[(mid, "home")]
         sides = {}
         for side, team in (("home", home), ("away", away)):
             row = self.news.loc[(mid, side)]
@@ -201,10 +222,7 @@ class AppData:
             "forecast": {"without_news": probs_dict(p0), "with_news": probs_dict(p1),
                          "bookmaker_pre_match": probs_dict(r[[f"market_open_{o}" for o in OUT]]),
                          "bookmaker_closing": probs_dict(r[[f"market_close_{o}" for o in OUT]])},
-            "news": {"source": "LLM extraction" if self.prefix else "rule-based parser",
-                     "article_url": GUARDIAN_URL + str(blk["article_id"]),
-                     "published": str(blk["first_published"])[:16],
-                     "hours_before_kickoff": float(blk["hours_before_kickoff"]),
+            "news": {"source": "LLM extraction" if self.prefix else "rule-based parser", **self._article(mid),
                      "home": sides["home"], "away": sides["away"],
                      "gap": None if sides["home"]["ais"] is None else round(sides["away"]["ais"] - sides["home"]["ais"], 2)},
             "explanation": expl,
@@ -225,7 +243,7 @@ class AppData:
         for m in data.get("matches", []):
             if m["key"] == key:
                 return m
-        raise KeyError(f"upcoming match {key} not found")
+        raise NotFound(f"upcoming match {key} not found")
 
     # ------------------------------------------------------------------ about
     def about(self):

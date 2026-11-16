@@ -4,6 +4,8 @@ const API = location.protocol.startsWith("http") ? "" : "http://127.0.0.1:8000";
 
 const el = (id) => document.getElementById(id);
 const state = { tab: "past", seasonRows: [], matches: [], upcoming: null, currentKey: null, current: null };
+let sheetRequest = 0;   // counts the matches opened, so a slow answer for an earlier pick can be dropped
+const TAB_IDS = { past: "tabPast", upcoming: "tabUpcoming" };
 
 const pct = (p) => `${Math.round(100 * p)}%`;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -49,6 +51,7 @@ async function init() {
   ["team", "newsOnly"].forEach((id) => el(id).addEventListener("change", () => loadPast(false)));
   el("tabPast").addEventListener("click", () => switchTab("past"));
   el("tabUpcoming").addEventListener("click", () => switchTab("upcoming"));
+  Object.values(TAB_IDS).forEach((id) => el(id).addEventListener("keydown", tabKeys));
   el("refreshBtn").addEventListener("click", refreshUpcoming);
   let resizeTimer;
   window.addEventListener("resize", () => {
@@ -81,7 +84,10 @@ function renderKitRail() {
 // ------------------------------------------------------------------ match lists
 async function loadPast(newSeason) {
   if (newSeason || !state.seasonRows.length) {
-    state.seasonRows = await getJSON(`/api/matches?season=${el("season").value}`);
+    const season = el("season").value;
+    const seasonRows = await getJSON(`/api/matches?season=${season}`);
+    if (season !== el("season").value) return;          // the user has picked another season meanwhile
+    state.seasonRows = seasonRows;
   }
   let rows = state.seasonRows;
   if (el("team").value) rows = rows.filter((m) => m.home === el("team").value || m.away === el("team").value);
@@ -114,11 +120,15 @@ function markCurrent() {
 
 async function switchTab(tab) {
   state.tab = tab;
-  el("tabPast").setAttribute("aria-selected", String(tab === "past"));
-  el("tabUpcoming").setAttribute("aria-selected", String(tab === "upcoming"));
+  for (const [name, id] of Object.entries(TAB_IDS)) {
+    el(id).setAttribute("aria-selected", String(name === tab));
+    el(id).tabIndex = name === tab ? 0 : -1;            // roving tabindex: Tab reaches only the selected tab
+  }
+  el("matchPanel").setAttribute("aria-labelledby", TAB_IDS[tab]);
   el("pastControls").hidden = tab !== "past";
   el("upcomingControls").hidden = tab !== "upcoming";
   if (tab === "past") return loadPast(false);
+  state.upcoming = null;                                // nothing is listed until the saved round arrives
   el("matchList").innerHTML = "";
   el("listCount").textContent = "";
   try {
@@ -128,12 +138,24 @@ async function switchTab(tab) {
   }
 }
 
+// Tabs keyboard pattern (WAI-ARIA): Left/Right move to the other tab (wrapping round), Home/End to the first/last
+function tabKeys(e) {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;      // leave browser shortcuts such as Alt+Left (back) alone
+  const names = Object.keys(TAB_IDS), last = names.length - 1, i = names.indexOf(state.tab);
+  const to = { ArrowLeft: i > 0 ? i - 1 : last, ArrowRight: i < last ? i + 1 : 0, Home: 0, End: last }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();                                   // the arrow keys would otherwise scroll the page
+  el(TAB_IDS[names[to]]).focus();
+  if (names[to] !== state.tab) switchTab(names[to]);
+}
+
 function setUpcomingStatus(text, error = false) {
   el("upcomingStatus").textContent = text;
   el("upcomingStatus").classList.toggle("error", error);
 }
 
 function showUpcoming(data) {
+  if (state.tab !== "upcoming") return;                 // it arrived after the user went back to past matches
   state.upcoming = data;
   if (data.status !== "ok") {
     setUpcomingStatus(data.message || "No upcoming round yet.", data.status === "error");
@@ -176,9 +198,15 @@ async function refreshUpcoming() {
   btn.textContent = "Fetching team news…";
   setUpcomingStatus("Downloading results, player data and the latest article, then reading the team news. This takes one to three minutes.");
   try {
-    showUpcoming(await getJSON("/api/upcoming/refresh", { method: "POST" }));
+    // the API refuses a refresh without this header (a form or link on another website cannot add it)
+    const data = await getJSON("/api/upcoming/refresh", { method: "POST", headers: { "X-Requested-With": "football-app" } });
+    if (data.status !== "ok") throw new Error(data.message || "no reason given");   // a failed refresh still answers 200
+    showUpcoming(data);
   } catch (e) {
-    setUpcomingStatus(`Refresh failed: ${e.message}`, true);
+    // a failed refresh leaves the saved round on disk untouched, so it stays in the list under the error
+    const saved = state.upcoming && state.upcoming.status === "ok"
+      ? ` The list still shows the round prepared ${state.upcoming.generated_at}.` : "";
+    setUpcomingStatus(`Refresh failed (${e.message}).${saved}`, true);
   } finally {
     btn.disabled = false;
     btn.textContent = "Fetch the latest team news";
@@ -186,20 +214,31 @@ async function refreshUpcoming() {
 }
 
 // ------------------------------------------------------------------ match sheet
+// The sheet is not a live region (a screen reader would read all of it on every render), so a short
+// "Showing X v Y" goes to a visually hidden status line instead.
+function announce(text) {
+  el("announce").textContent = text;
+}
+
 async function openPast(id) {
+  const request = ++sheetRequest;
   state.currentKey = String(id);
   markCurrent();
   try {
     const m = await getJSON(`/api/match/${id}`);
+    if (request !== sheetRequest) return;               // the user has opened another match meanwhile
     render(m);
     loadBrief(`/api/match/${id}/brief`, String(id));
     history.replaceState(null, "", `?match=${id}`);
   } catch (e) {
+    if (request !== sheetRequest) return;
     el("sheet").innerHTML = `<p class="status error">Could not load this match (${esc(e.message)}).</p>`;
+    announce("Could not load this match.");
   }
 }
 
 function openUpcoming(key) {
+  sheetRequest++;                                       // a past match still loading must not replace this one
   state.currentKey = key;
   markCurrent();
   const m = state.upcoming.matches.find((x) => x.key === key);
@@ -268,6 +307,7 @@ function render(m) {
     </section>
 
     <p class="note">${esc(m.note)}.</p>`;
+  announce(`Showing ${m.home} v ${m.away}`);
 
   // the one animation: the team-news strip moves from the statistics-only split to the adjusted one
   const segs = el("sheet").querySelectorAll(".strip.news .seg");

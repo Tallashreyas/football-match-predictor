@@ -56,6 +56,10 @@ const SHIRT = {
 };
 let kitCounter = 0;
 
+// Names come from the API (player names from the LLM's reading of the news) and go into innerHTML, so
+// escape them. Not called esc: script.js declares that name, and a second declaration would stop it loading.
+const escapeMarkup = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
 function teamStyle(team) {
   return TEAM_STYLE[team] || { c1: "#8a948e", c2: "#FFFFFF", pattern: "plain", code: (team || "?").slice(0, 3).toUpperCase() };
 }
@@ -82,8 +86,9 @@ function kitSVG(team, size = 24, opts = {}) {
   const edge = isLight(s.c1) || isLight(sleeve) ? "#5b6660" : "rgba(0,0,0,.25)";
   const missing = opts.missing ? ` opacity="0.55"` : "";
   const dash = opts.missing ? ` stroke-dasharray="2.2 1.6" stroke="#ffffff" stroke-width="1.4"` : ` stroke="${edge}" stroke-width="0.9"`;
-  const title = opts.title === false ? "" : `<title>${opts.title || team}</title>`;
-  return `<svg class="kit" width="${size}" height="${size}" viewBox="0 0 40 40" role="img" aria-label="${opts.title || team}">${title}
+  const label = escapeMarkup(opts.title || team);
+  const title = opts.title === false ? "" : `<title>${label}</title>`;
+  return `<svg class="kit" width="${size}" height="${size}" viewBox="0 0 40 40" role="img" aria-label="${label}">${title}
     <defs><clipPath id="${id}"><path d="${SHIRT.body}"/></clipPath></defs>
     <g${missing}>
       <path d="${SHIRT.left}" fill="${sleeve}"/><path d="${SHIRT.right}" fill="${sleeve}"/>
