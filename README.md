@@ -14,14 +14,17 @@ rules that keep information from after kickoff out of every feature.
 
 | Question | Answer |
 |---|---|
-| Can a small local LLM read the team news? | Yes: F1 **0.985** against 313 hand-labelled names (prompt v1: 0.580). On this templated text a rule-based parser is perfect too. |
+| Can a small local LLM read the team news? | Yes: F1 **0.985** against 313 labelled names (prompt v1: 0.580). On this templated text a rule-based parser is perfect too. |
 | Is the LLM needed? | Only for less structured text: on the same news rewritten without field labels, the rules find **no** absences while the 3B LLM still finds about **90%** of them (name-only recall 0.89 to 0.91), but often gets their status wrong (status F1 0.49 to 0.56). The 7B model (qwen2.5:7b) reaches F1 **0.88** (0.98 on names alone) and no longer lists substitutes as missing, at about 3× the time per block. See `results/extraction_robustness.csv`. |
 | Does the betting market react to the absences? | Yes: the Absence Impact Score gap correlates **r = 0.19** (95% CI 0.12 to 0.26) with how the odds move from the pre-match to the closing price; positive in every season (r = 0.05 in 2022-23, 0.15 to 0.27 since). Raw absence counts: r = 0.10. |
 | Does team news improve forecasts of the results? | Not detectably: adding it to the statistics model or to the bookmakers' odds changes the ranked probability score (RPS) by less than 0.001 on 864 test matches. |
 | How good is the statistics model? | RPS 0.2037 on 1,495 walk-forward test matches, 0.006 behind the bookmakers' pre-match odds (0.1973). |
+| Does the best-known published approach do better? | No: pi-ratings with gradient-boosted trees, the approach of the 2017 Soccer Prediction Challenge winner, scores RPS **0.2109** on the same matches (0.0072 worse; 95% CI 0.0043 to 0.0101). With one league's data the trees overfit. See `results/published_benchmarks.csv`. |
+| Is the team news worth anything in betting terms? | The market agrees with it: backing the side with fewer absences at the pre-match price gains **+1.8%** closing-line value (95% CI 0.9% to 2.6%) when the gap is at least one regular starter, twice as much as plain absence counts. It is still too little to beat the bookmakers' 4.6% margin. See `results/news_clv.csv` and `results/betting_backtest.csv`. |
 
 Main result files: `results/news_market_signal.csv`, `results/news_eval_summary.csv`,
-`results/ablation_table.csv`, `results/extraction_eval.csv`, `results/walk_forward_summary.csv`.
+`results/ablation_table.csv`, `results/extraction_eval.csv`, `results/walk_forward_summary.csv`,
+`results/published_benchmarks.csv`, `results/news_clv.csv`.
 
 ## The web app
 
@@ -54,6 +57,7 @@ Guardian team news and forecasts each fixture with the final model (`models/fina
 | `run_news_eval.bat` | Tests 1 and 2, extraction accuracy, SHAP values, calibration, final model | `results/news_*.csv`, `models/final_model.json`, `assets/*.png` |
 | `run_app.bat` | Starts the web app at http://127.0.0.1:8000 (API docs at `/docs`) | |
 | `update_upcoming.bat` | Prepares the upcoming round for the app | `data/live/upcoming.json` |
+| `run_published_benchmarks.bat` | The published approach (pi-ratings with gradient-boosted trees) on the same matches; the team news in betting terms (closing-line value, backtests) | `results/published_*.csv`, `results/news_clv.csv`, `results/betting_backtest.csv` |
 | `run_tests.bat` | Runs the automated tests (synthetic data, no downloads, under a minute) | |
 
 Optional: `run_extraction_experiments.bat` runs the extraction experiments (free-text robustness,
@@ -72,7 +76,7 @@ Replay a past weekend through the live pipeline and check it against the evaluat
 
 ## Tests
 
-`run_tests.bat` (or `python -m unittest discover -s tests -v`) runs 109 automated tests in under a
+`run_tests.bat` (or `python -m unittest discover -s tests -v`) runs 117 automated tests in under a
 minute. They use small synthetic leagues and hand-made team-news text, so they need no downloads,
 no API key and no Ollama, and they never change `data/`, `results/` or `models/`. They check:
 
@@ -84,6 +88,9 @@ no API key and no Ollama, and they never change `data/`, `results/` or `models/`
 - **Models:** the team-news shift returns the base forecast when it has no features, recovers a known
   effect from simulated matches, and the exported final model agrees with scikit-learn and its SHAP
   values add up exactly.
+- **Published approach:** pi-ratings against a hand-worked update, with no information from after
+  kickoff and promoted teams taking over the ratings of the teams they replace; closing-line value and
+  flat-stake returns on numbers worked out by hand.
 
 ## How the evaluation stays honest
 
@@ -123,7 +130,7 @@ summarised in `assets/master_paradigm_comparison.png`.
 | Statistics features and evaluation | `src/match_table.py`, `src/feature_utils.py`, `src/tactical_profiler.py`, `src/ratings.py`, `src/metrics.py`, `src/evaluate_walk_forward.py`, `src/check_leakage.py`, `src/style_vectors.py` |
 | Team news | `src/collect_news.py`, `src/match_news.py` (rule parser), `src/llm_extract.py` (LLM), `src/extraction_eval.py`, `src/robustness_eval.py` |
 | Player importance | `src/collect_players.py`, `src/absence_impact.py` |
-| News tests and explanations | `src/evaluate_news.py`, `src/explain_model.py` |
+| News tests and explanations | `src/evaluate_news.py`, `src/explain_model.py`, `src/published_benchmarks.py` |
 | App | `api/app.py`, `src/app_service.py`, `src/match_brief.py`, `src/live.py`, `web/` |
 | Course benchmarks (fixed split; kept for reference) | `src/train_classical_models.py`, `src/train_boosting_models.py`, `src/train_cnn_autoencoder.py`, `src/train_lstm_stacking.py`, `src/dataset_temporal.py`, `src/feature_engineering_tactical.py` |
 | Tests | `tests/` (run with `run_tests.bat`) |
@@ -132,8 +139,10 @@ summarised in `assets/master_paradigm_comparison.png`.
 ## Limitations
 
 - One league, one news source and about 1,050 matches with team news, so small effects are hard to detect.
+- The exact time of football-data.co.uk's pre-match price is not recorded, so the closing-line value shows that
+  the news anticipates the market's later move, not that a bettor could always have taken that price.
 - The Guardian's team news follows a fixed template, where rules are perfect. On free text the 3B LLM mixes up statuses and lists substitutes as missing; qwen2.5:7b fixes most of that but still gets about one status in ten wrong, and models larger than 7B are untested.
-- The gold-standard labels were first written with an AI assistant; the author is re-labelling them independently (`data/labels/`), so no inter-annotator agreement is reported yet.
+- The gold-standard labels were drafted with an AI assistant and agree with the rule-based parser on all 313 names, but they were not relabelled independently, so no inter-annotator agreement is reported.
 - Predicted line-ups miss late fitness tests and rotation; the doubtful weight (0.5) and the 10-match window were not tuned.
 
 ## Data sources and licences
