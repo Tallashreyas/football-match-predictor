@@ -1,0 +1,301 @@
+% Final project report, Foundations of Machine Learning (FOML), IIT Hyderabad.
+% Built on the IEEE conference template (IEEEtran) supplied for the course.
+% Compile with pdflatex, twice (or upload this folder to Overleaf).
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{subcaption}
+\usepackage{url}
+
+% added for this report
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,backgrounds}
+\graphicspath{{figures/}}
+\newcommand{\twoline}[2]{\begin{tabular}[c]{@{}c@{}}#1\\#2\end{tabular}}
+\def\UrlBreaks{\do\/\do-\do.}
+\Urlmuskip=0mu plus 2mu
+\pdfinfo{/Title (Team News and Football Forecasts: An LLM-Based Absence Impact Score for the Premier League) /Author (Shreyas Talla)}
+
+\begin{document}
+
+\title{Team News and Football Forecasts: An LLM-Based Absence Impact Score for the Premier League
+\thanks{Final project report for the course Foundations of Machine Learning (FOML), IIT Hyderabad.}
+}
+
+\author{\IEEEauthorblockN{Shreyas Talla}
+\IEEEauthorblockA{\textit{Dept. of Engineering Science} \\
+\textit{Indian Institute of Technology Hyderabad}\\
+Hyderabad, India \\
+Roll No.\ ES24BTECH11037 \\
+es24btech11037@iith.ac.in}
+}
+
+\maketitle
+
+\begin{abstract}
+Bookmakers adjust their prices when team news breaks, but most public football models never see it. This report asks whether pre-match team news adds information to a statistics-based forecast of English Premier League results and to the bookmakers' odds. A local large language model (LLM), qwen2.5:3b, turns the Guardian's weekly predicted line-ups into absence lists (F1 0.985 against 313 labelled names; on free text, where rules find nothing, the 7B model reaches 0.878), and each absence is weighted by the player's recent share of minutes: the Absence Impact Score (AIS). All models are evaluated walk-forward by season from 2022-23 to 2025-26. The AIS gap predicts how the odds move before kickoff ($r = 0.19$, 95\% CI 0.12 to 0.26), and backing the side with fewer absences gains 1.8\% of closing-line value when the gap is at least one regular starter. Yet adding the news to the statistics model or to the odds changes the ranked probability score (RPS) by less than 0.001 on 864 test matches. The statistics model (RPS 0.2037, 53.3\% accuracy on 1,495 matches) beats a reproduction of the best-known published approach (RPS 0.2109) and every model family from the course trained on a fixed split.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Football forecasting, large language models, information extraction, probabilistic forecasting, betting markets, explainable machine learning.
+\end{IEEEkeywords}
+
+\input{fig_pipeline}
+
+\section{Introduction}
+\label{sec:intro}
+
+\subsection{Motivation}
+
+This project began as a match predictor I built during an internship, which reached about 45\% accuracy on a fixed test split. Its forecasts used only past results, while the bookmakers' odds it was compared with also react to injury and suspension news. Match statistics describe the team that played last week; the team news describes the team that will play this week, and a side without its two first-choice centre-backs is not the side its last ten results describe. For this course I wanted an idea of my own that is simple but useful, so the project asks two questions: does pre-match team news add information (H1) to a statistics-only forecast built from form, Elo ratings and a Dixon--Coles goals model, and (H2) to the bookmakers' pre-match odds?
+
+\subsection{Prior Work}
+
+\textit{Goal and rating models.} Maher~\cite{maher1982} modelled each team's goals as independent Poisson counts; Dixon and Coles~\cite{dixon1997} corrected the low scores, down-weighted old matches and found value against bookmakers. Elo ratings, adapted to football by Hvattum and Arntzen~\cite{hvattum2010}, remain a strong baseline, and pi-ratings, which rate each team at home and away in goal-difference units~\cite{constantinou2013}, generally beat them~\cite{bunker2024}.
+
+\textit{The market as the benchmark.} Bookmaker odds are among the most accurate public forecasts of football results~\cite{forrest2005,spann2009}; using them requires removing the bookmaker's margin~\cite{strumbelj2014}, and machine-learning models rarely beat them~\cite{hubacek2019a}. The RPS~\cite{epstein1969} respects the order of the outcomes and is the usual score for football~\cite{constantinou2012}; calibration is commonly measured with the Brier score~\cite{brier1950} and the expected calibration error (ECE)~\cite{guo2017}.
+
+\textit{Text and team news.} Beal et al.~\cite{beal2021} added features from the Guardian's match previews to match statistics and reported higher accuracy than statistics alone. This project instead extracts structured absence lists, weights each absence by the player's importance, enforces publication-time rules and measures against the betting market. Small open models such as Qwen2.5~\cite{qwen2024} follow a JSON schema and run on a laptop through Ollama~\cite{ollama}, so article text never leaves the author's machine. SHAP values~\cite{lundberg2017} split a prediction into contributions from each input, exactly for a linear model.
+
+\textit{Published results.} The largest public benchmark is the 2017 Soccer Prediction Challenge: 216,743 past matches from 52 leagues and 206 future matches to forecast~\cite{dubitzky2019}. Its winner used gradient-boosted trees on rating features, chiefly pi-ratings~\cite{hubacek2019b}. Most studies report 45\% to 55\% accuracy; much higher claims can come from evaluation mistakes such as mixing future matches into training. Table~\ref{tab:published} shows where this project sits.
+
+\input{tab_published}
+
+\subsection{Contributions}
+\begin{enumerate}
+\item A leakage-safe link between the Guardian's team-news articles and the fixtures they preview, and absence extraction with a local LLM, measured against labelled data and a rule-based parser.
+\item The Absence Impact Score, which weights every missing player by his recent share of his team's minutes.
+\item Two tests of what the news adds, on the results and on how the betting odds move, and the news in the market's own terms (closing-line value).
+\item A reproduction of the best-known published approach and a comparison of the course's model families on the same matches.
+\item A web app that shows each forecast with and without the news, its drivers, and an LLM-written brief checked against the facts.
+\end{enumerate}
+
+\section{Materials and Methods}
+\label{sec:method}
+
+\subsection{Problem and Goals}
+
+For every Premier League match the task is to forecast the probabilities of a home win, draw and away win before kickoff, using only information available at that time. The specific goals are: (G1) extract each team's absences from the team news with a local LLM, as accurately as a rule-based parser on templated text and also on free text, where rules fail; (G2) test H1 and H2 with the RPS on walk-forward test seasons; (G3) test whether the betting market reacts to the same news; (G4) compare against the best-known published approach and the course's model families on the same matches; and (G5) explain every forecast in a web app. The two branches of the method meet at the end (Fig.~\ref{fig:pipeline}).
+
+\subsection{Datasets}
+
+Three free sources are joined per match: results, shots and the average pre-match and closing bookmaker odds for 2,280 Premier League matches from 2020-21 to 2025-26~\cite{footballdata}; 129 weekly ``Premier League team news: predicted line-ups'' articles from August 2022 to May 2026, with their first-published and last-modified times~\cite{guardian}; and minutes, goals and assists per player per match from Fantasy Premier League (FPL) data for 2021-22 to 2025-26~\cite{fpl}. Each article has one section per match, with fields such as Injured, Doubtful, Suspended and Unavailable for each team, which gives 2,390 team-news blocks (one per team and match).
+
+A block is used only if its article was first published and last modified before kickoff. This removes 264 blocks edited after kickoff, a median of about 1.5 years later; the remaining 2,126 were published a median of 24 hours before kickoff (interquartile range 21 to 45 hours). 1,063 of the 1,520 matches from 2022-23 to 2025-26 have usable news for both teams, and 1,049 of these also have an out-of-sample statistics forecast; they form the news evaluation set. A team's news lists on average 3.3 injured, 1.3 doubtful, 0.2 suspended and 0.1 unavailable players, and 98.1\% of the 10,360 names were matched to an FPL player.
+
+\subsection{Statistics Model and Walk-Forward Evaluation}
+\label{sec:eval}
+
+All 23 inputs for a match are computed from earlier matches only: 16 form features (each team's win rate, goals for and against, goal difference, shots, points and streak over its last five matches), four Elo features ($k = 20$, a home advantage of 60 points) and the three outcome probabilities of a Dixon--Coles model refitted on every match day. Each season from 2022-23 on is a test season, predicted by a model trained only on earlier seasons, with hyperparameters chosen by log-loss on the last training season: 1,495 out-of-sample test matches. The primary metric is the RPS, with $p$ the forecast and $o$ the one-hot result, ordered home, draw, away (lower is better):
+\begin{equation}
+\mathrm{RPS} = \frac{1}{2}\sum_{k=1}^{2}\Big(\sum_{j=1}^{k}(p_j - o_j)\Big)^{2}.
+\end{equation}
+Accuracy, log-loss and ECE are reported alongside, and two models compared on the same matches get a 95\% interval for their per-match RPS difference from 2,000 bootstrap resamples. A leakage test changes everything after a sample of 30 matches and recomputes their features; any feature that changes is leaking.
+
+\subsection{Absence Extraction}
+\label{sec:extract}
+
+Two extractors read each team's block and return four lists (injured, doubtful, suspended, unavailable). The rule-based parser applies regular expressions to the article's fixed field names. The LLM is qwen2.5:3b, run locally through Ollama with temperature 0 and a JSON schema; its second prompt version adds one worked example with invented players, and a guard drops any name that does not appear in the block. Both are scored against 60 labelled blocks (15 per season, 313 names), drafted with an AI assistant and in agreement with the rule-based parser on every name (Section~\ref{sec:limits}). To test the LLM where rules cannot work, a fixed program also rewrites each labelled block as ordinary sentences, without field labels and with names that are not absent (likely substitutes and the leading scorer); a format-free prompt and the 7B model of the same family (qwen2.5:7b) are tested on both texts.
+
+\subsection{Absence Impact Score}
+\label{sec:ais}
+
+Each listed player is matched to the FPL data within his team's squad. His importance is his share of the team's minutes over its last $N = 10$ matches, and the score adds these shares with doubtful players at half weight:
+\begin{equation}
+\mathrm{AIS}_{t} = \sum_{i \in \mathrm{absent}(t)} w_i \, \frac{\mathrm{minutes}_i}{90N}, \qquad
+w_i = \begin{cases} 0.5 & \text{doubtful,} \\ 1 & \text{otherwise.} \end{cases}
+\end{equation}
+An AIS of 1.0 is one ever-present regular; a long-term injured player has no recent minutes and adds almost nothing. The match-level input is the gap: the away team's score minus the home team's.
+
+\subsection{Test 1: The News on the Results}
+\label{sec:test1}
+
+The news has too little data to retrain the whole model, so the base forecast $p$ is kept fixed and the news may only shift the balance between home and away win:
+\begin{align}
+\log \tilde p_{H} &= \log p_{H} + s, \qquad \log \tilde p_{A} = \log p_{A} - s, \nonumber \\
+\log \tilde p_{D} &= \log p_{D}, \qquad s = \beta\,\frac{\mathrm{AIS}_{\mathrm{away}} - \mathrm{AIS}_{\mathrm{home}}}{\sigma},
+\end{align}
+followed by renormalisation. $\beta$ is fitted by ridge-penalised log-likelihood, with the penalty chosen on the last training season; with $\beta = 0$ the base forecast is returned exactly. The bases are the statistics model (H1), the bookmakers' pre-match odds (H2), and the odds plus the statistics model's disagreement with them; test seasons are 2023-24 to 2025-26 (864 matches). The news variants are the AIS from the rule parser and from both LLM prompts, plain absence counts, and a TF-IDF text baseline.
+
+\subsection{Test 2: The Market's Reaction}
+\label{sec:test2}
+
+Single results are very noisy, so the news is also tested against the betting market. With $q$ the margin-free bookmaker probabilities, two quantities are measured in home-versus-away log-odds and correlated with the AIS gap over the 1,049 evaluation matches:
+\begin{align}
+\mathrm{lean} &= \log\frac{q^{\mathrm{pre}}_{H}}{q^{\mathrm{pre}}_{A}} - \log\frac{p^{\mathrm{stats}}_{H}}{p^{\mathrm{stats}}_{A}}, \\
+\mathrm{move} &= \log\frac{q^{\mathrm{close}}_{H}}{q^{\mathrm{close}}_{A}} - \log\frac{q^{\mathrm{pre}}_{H}}{q^{\mathrm{pre}}_{A}}.
+\end{align}
+Lean asks whether the news explains where the market disagrees with the statistics model; move asks whether the odds shift the way the news points. Read as a bet, a strategy backs the side with fewer absences at the pre-match price (recorded a day or two before kickoff) whenever the AIS gap reaches 0.5, 1 or 1.5 regular starters; its closing-line value (CLV), the standard measure of betting skill, does not depend on who wins:
+\begin{equation}
+\mathrm{CLV} = q^{\mathrm{close}}_{\mathrm{side}} / q^{\mathrm{pre}}_{\mathrm{side}} - 1 .
+\end{equation}
+
+\subsection{The Published Approach}
+\label{sec:published}
+
+The pi-ratings~\cite{constantinou2013} give each team a home and an away rating $R$, which maps to an expected goal difference $\hat g$; the error $e$ between the actual and the expected margin updates the ratings:
+\begin{align}
+\hat g &= \operatorname{sign}(R)\big(10^{|R|/3} - 1\big), \quad \psi(e) = 3\log_{10}(1 + e), \nonumber \\
+\Delta R_{\mathrm{venue}} &= \pm\lambda\,\psi(e), \qquad \Delta R_{\mathrm{other}} = \gamma\,\Delta R_{\mathrm{venue}},
+\end{align}
+with the standard values $\lambda = 0.035$ and $\gamma = 0.7$, also the defaults of the piratings package~\cite{piratings}. The four ratings and the expected margin feed gradient-boosted trees (the model family of the challenge winner's XGBoost) and a logistic regression, with and without this project's features, under the protocol of Section~\ref{sec:eval}.
+
+\subsection{Explanations, Web App and Course Models}
+\label{sec:course}
+
+For the logistic regression, the SHAP value of each standardised input on the home-versus-away log-odds is exact, and the news adjustment adds one more term, $2s$:
+\begin{align}
+\phi_j &= (w_{H,j} - w_{A,j})\,\frac{x_j - \mu_j}{\sigma_j}, \nonumber \\
+\log\frac{P_H}{P_A} &= (b_H - b_A) + \sum_j \phi_j .
+\end{align}
+A local web app (FastAPI and a plain HTML page) shows, for each covered test match, the forecast with and without the news next to the bookmakers' odds, the missing players on a pitch, the SHAP drivers and a three-sentence brief that the LLM writes from the model's facts and a checker tests against them.
+
+The model families covered in the course are compared on one chronological split: 1,064 training matches (October 2020 to June 2023), 375 validation matches (2023-24) and 750 test matches from 1 July 2024. The tabular models use the 16 form features plus static tactical profiles (eight style rates per team, compressed with PCA and grouped with $k$-means); the 1D-CNN and the Bi-LSTM read each team's last 10 matches as 8 channels. Hyperparameters are chosen on the validation season.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Baselines}
+\label{sec:res-base}
+
+\input{tab_baselines}
+
+On the 1,495 walk-forward test matches the best statistics models come within about 0.006 RPS of the bookmakers but do not beat them (Table~\ref{tab:baselines}); log-loss ranks the ten predictors in the same order. The ratings carry most of the signal: removing Elo and Dixon--Coles costs the logistic regression 0.010 RPS, and a regularised logistic regression is as good as the tree ensembles. The gap holds in every test season (0.004 to 0.009), and the closing odds beat the pre-match odds by 0.0017, which is all the information the market gains in the last day or two, team news included. All feature groups pass the leakage test; a static tactical-profile feature from the earlier version leaked in 12 of 30 checked matches and was removed.
+
+\subsection{Extraction}
+\label{sec:res-extract}
+
+\input{tab_extraction}
+
+The worked-example prompt raised the LLM from F1 0.580 to 0.985 (precision 1.000, recall 0.971), while the rule-based parser is perfect on this templated text (Table~\ref{tab:extraction}). Prompt v2 was tuned on 40 other blocks; it missed 9 of the 313 names and invented none, and across all 2,123 blocks its AIS correlates 0.976 with the rule-based AIS. On free text the rules find nothing, while the 3B LLM still finds 89\% to 91\% of the absent players but gives only 58\% to 70\% of them the right status and lists likely substitutes as missing. The 7B model with the format-free prompt finds 97\%, gives 89\% the right status and lists no substitutes, at about three times the cost (13 to 16 seconds per block on a 4~GB laptop GPU).
+
+\subsection{Test 2: The Odds Move the Way the News Points}
+\label{sec:res-test2}
+
+\input{fig_odds_move}
+
+The absence gap (LLM v2) explains part of where the pre-match odds disagree with the statistics model (lean $r = 0.10$, 95\% CI 0.04 to 0.16) and more of how the odds move before kickoff ($r = 0.19$, 0.12 to 0.26). The movement correlation is positive in every season (0.05, 0.23, 0.15 and 0.26). Weighting by minutes doubles the signal of raw counts ($r = 0.10$), and the weaker v1 extraction halves it ($r = 0.09$), so both design choices matter downstream. When the home side misses 1.5 or more regular starters more than the away side, the bookmakers cut the home-win probability by 1.4 points on average before kickoff (95\% CI 0.8 to 2.0; Fig.~\ref{fig:oddsmove}).
+
+\subsection{Test 1: No Detectable Improvement on the Results}
+\label{sec:res-test1}
+
+\input{tab_test1}
+
+Adding the news to any base forecast changes the RPS by less than 0.001, and every 95\% interval includes zero (Table~\ref{tab:test1}). The fitted effect points the right way, about $+0.047$ log-odds towards the home side per regular starter missing from the away team, but its interval ($-0.02$ to $+0.11$) includes zero, as does the improvement of 0.0024 RPS on the 62 matches with a gap of two or more starters. Refitting a full three-way logistic regression on top of the base instead lost 0.004 to 0.006 RPS through recalibration alone.
+
+\subsection{The Published Approach Does Worse on One League's Data}
+\label{sec:res-published}
+
+\input{tab_benchmark}
+
+Reproduced on the same 1,495 matches, gradient-boosted trees on pi-ratings score an RPS of 0.2109, worse than this project's model by 0.0072 (95\% CI 0.0043 to 0.0101; Table~\ref{tab:benchmark}). The ratings themselves are sound: in a logistic regression they score 0.2053, close to Elo's 0.2042, and they correlate at 0.96 to 0.98 with the Elo difference. The trees need far more data: each fold has 760 to 1,900 training matches, against more than 200,000 in the challenge, and validation chose very small models (depth 1 or 2, often 20 trees) that still overfit. Adding the news shift to these bases changes their RPS by $-0.0002$ to $-0.0003$, with every interval including zero.
+
+\subsection{The Team News in Betting Terms}
+\label{sec:res-clv}
+
+\input{tab_clv}
+
+Backing the side with fewer absences earns positive closing-line value at every threshold, and more as the gap grows (Table~\ref{tab:clv}); the LLM v2 score earns about twice the value of plain counts and three times that of the first prompt. It is still not money: the average pre-match price carries a 4.6\% margin, more than the value gained, and returns at a gap of one starter ($-1.2\%$ per bet at the average price, $+2.5\%$ at the best price) carry intervals of about $\pm15$ points. Betting on the forecasts themselves loses: backing this project's pick in every match returns $-3.8\%$ per bet (95\% CI $-8.5\%$ to $+1.1\%$), value bets $-8.3\%$ ($-18.3\%$ to $+1.3\%$), and value bets on the published approach $-20.0\%$ ($-28.5\%$ to $-11.2\%$). A forecaster as good as the closing odds would have earned about $+3.7\%$: for betting, the bar is the closing price, not accuracy.
+
+\subsection{Course Models: The Inputs Matter More Than the Model}
+\label{sec:res-course}
+
+\input{tab_course}
+
+On the fixed split's 750 test matches the course's model families land between the always-home floor and 47.3\% accuracy, and all of them trail the walk-forward logistic regression on the same matches (Table~\ref{tab:course}); with 750 matches, a 95\% interval for an accuracy near 47\% is about $\pm3.6$ points. Draws are rarely the most likely result, so only the RBF SVM (draw F1 0.21) and the decision tree (0.12) predict them often, and both lose accuracy for it; the tree's log-loss of 4.27 shows over-confident leaves, and the RBF SVM fits the training matches almost perfectly (96.4\%) but falls below the floor on test (39.3\%). The neural networks and ensembles add nothing over the logistic regression on the same inputs: their RPS is 0.2198 to 0.2226, against 0.2059 for the walk-forward logistic regression and 0.2017 for the bookmakers.
+
+\subsection{Explanations and the App}
+\label{sec:res-shap}
+
+\input{fig_shap}
+
+Team strength drives the forecasts. Of the mean absolute SHAP value over the 864 test matches, Elo contributes 44\%, Dixon--Coles 26\%, home and away form 13\% and 14\%, and team news 4\%, a share that more than doubles on matches with a gap of 1.5 or more starters. Fig.~\ref{fig:shap} shows the match where the news moved the forecast most: Tottenham, without Romero, Porro and Odobert, against Arsenal. Calibration is good for the final candidates (ECE 0.021 for the bookmakers, 0.031 for the statistics model, 0.032 with team news). In the app, a first brief checker that only matched words passed 10 of 11 briefs that misstated a fact; the final checker also tests what each brief claims (whose percentage, the favourite, each player's status) and rejects all 11 while passing the template brief for all 873 matches.
+
+\section{Discussion and Conclusion}
+\label{sec:discussion}
+
+\subsection{Discussion}
+
+\textit{Why the odds move but the forecasts do not improve.} One missing regular is worth about 0.03 log-odds in the closing odds, while a single result is very noisy. Even the bookmakers gain only 0.0017 RPS between their pre-match and closing prices; a news effect worth a fraction of that is below what 864 matches can detect (the intervals are about $\pm0.0005$ wide). The lean correlation shows that the pre-match odds already lean towards the absences, and the movement correlation shows that the rest is absorbed by kickoff. So team news is worth having for a statistics model, but adds little for someone who already has the odds.
+
+\textit{What is new here.} Published football models mostly rate teams from past results. This project adds the team news, read by a local LLM and weighted by how much each missing player has been playing, and tests it against the market's own later prices: the price of the side with fewer absences shortens by about 2\% before kickoff, and better extraction and weighting recover about twice as much of that move as plain counts.
+
+\subsection{Limitations}
+\label{sec:limits}
+
+The 60 gold-standard blocks were drafted with an AI assistant from the article text; they agree with the rule-based parser on all 313 names, but no person relabelled them independently, so a mistake shared by the labels and the rules would go unnoticed. The Guardian's template makes the LLM unnecessary for this source; it is needed for free text, where the 3B model's mistakes would inflate the AIS and the 7B model fixes most of them. The study covers one league, one news source and 1,049 matches with news; predicted line-ups miss late fitness tests and rotation; the doubtful weight and the 10-match window were set in advance and positions are not weighted. The course models' tactical profiles leak into their training matches, so their training scores are optimistic. Finally, the exact time of the pre-match price is not recorded, so the closing-line value shows that the news anticipates the market's later move, not that a bettor could always have taken that price.
+
+\subsection{What I Learned}
+
+Three lessons stand out. First, the evaluation decided the result more than the model did: my first version trained deep models on one fixed split and reached about 45\% accuracy, while rebuilding the evaluation walk-forward by season with Elo and Dixon--Coles inputs gave 51.3\% on the same 750 matches, and the CNN, Bi-LSTM and ensembles added nothing over a regularised logistic regression. Second, leakage and noise hide where I did not expect them: a tactical feature quietly used future results until a perturbation test caught it, and a real effect on the odds ($r = 0.19$) stayed invisible in the RPS of 864 matches, which taught me to ask how large a sample an effect needs before testing it. Third, an LLM is a component to measure, not to trust: one worked example raised extraction F1 from 0.580 to 0.985, and a checker that only compared words passed ten of eleven wrong briefs. Next time I would plan the sample size first, record the odds when each article appears, and collect free-text sources from the start.
+
+\subsection{Conclusion and Future Work}
+
+Pre-match team news, read by a local LLM and weighted by how much each missing player has been playing, carries real information: the betting market moves the way it points in every season tested, and it is worth about 2\% of closing-line value, too little to beat the bookmakers' margin. At the scale of one league, however, it does not measurably improve forecasts of single results, against either a statistics model (H1) or the bookmakers' odds (H2). Among the course's model families the inputs mattered more than the model, and the best-known published approach does worse on this data than a regularised logistic regression. Next steps are to test real unstructured sources with the 7B model, use the predicted starting eleven and team expected goals, add leagues and seasons so that an effect of this size becomes detectable, and record the odds when each article appears.
+
+\section*{Materials and Reproducibility}
+
+Code, processed data and all result files are in the public repository \url{https://github.com/Tallashreyas/football-match-predictor}; the FPL data, the cited papers and a list of the Guardian articles with links are in the shared materials folder described in the repository's MATERIALS.md. Every number and figure is regenerated by one-click scripts, with all settings and the random seed (42) in one configuration file, and 117 automated tests on synthetic data check the scoring rules, the absence of leakage, the parser and timing rule, the news shift, the SHAP sums, the brief checker, pi-ratings and the betting measures. Full article text stays on the author's machine; the repository holds only links to the articles and the 60 short labelled team-news blocks.
+
+\section*{Use of AI Tools}
+
+AI was used in two different ways in this project. \textit{As part of the method}, the local LLM Qwen2.5 (qwen2.5:3b, and qwen2.5:7b in the free-text test and for the match briefs) extracts the absences from the team news and writes the app's match briefs; its accuracy is measured in Sections~\ref{sec:res-extract} and~\ref{sec:res-shap}. \textit{As a development aid}, I used an AI assistant (Claude, by Anthropic) to help write and debug the code, to draft the gold-standard labels from the article text (Section~\ref{sec:limits}) and to draft and edit this report and its slides. I chose the research question and the direction of the project, decided on a local LLM rather than a paid API, and set up the data sources (the Guardian Open Platform key, football-data.co.uk and the FPL data) and Ollama. I ran every script on my own machine, tested the app, reviewed the results, and decided what went into the app and this report.
+
+\begin{thebibliography}{00}
+
+\bibitem{maher1982} M. J. Maher, ``Modelling association football scores,'' \textit{Statistica Neerlandica}, vol. 36, no. 3, pp. 109--118, 1982.
+
+\bibitem{dixon1997} M. J. Dixon and S. G. Coles, ``Modelling association football scores and inefficiencies in the football betting market,'' \textit{J. R. Stat. Soc. Ser. C (Appl. Stat.)}, vol. 46, no. 2, pp. 265--280, 1997.
+
+\bibitem{hvattum2010} L. M. Hvattum and H. Arntzen, ``Using ELO ratings for match result prediction in association football,'' \textit{Int. J. Forecast.}, vol. 26, no. 3, pp. 460--470, 2010.
+
+\bibitem{constantinou2013} A. C. Constantinou and N. E. Fenton, ``Determining the level of ability of football teams by dynamic ratings based on the relative discrepancies in scores between adversaries,'' \textit{J. Quant. Anal. Sports}, vol. 9, no. 1, pp. 37--50, 2013.
+
+\bibitem{bunker2024} R. Bunker, C. Yeung, and K. Fujii, ``Machine learning for soccer match result prediction,'' arXiv:2403.07669, 2024.
+
+\bibitem{forrest2005} D. Forrest, J. Goddard, and R. Simmons, ``Odds-setters as forecasters: The case of English football,'' \textit{Int. J. Forecast.}, vol. 21, no. 3, pp. 551--564, 2005.
+
+\bibitem{spann2009} M. Spann and B. Skiera, ``Sports forecasting: A comparison of the forecast accuracy of prediction markets, betting odds and tipsters,'' \textit{J. Forecast.}, vol. 28, no. 1, pp. 55--72, 2009.
+
+\bibitem{strumbelj2014} E. \v{S}trumbelj, ``On determining probability forecasts from betting odds,'' \textit{Int. J. Forecast.}, vol. 30, no. 4, pp. 934--943, 2014.
+
+\bibitem{hubacek2019a} O. Hub\'{a}\v{c}ek, G. \v{S}ourek, and F. \v{Z}elezn\'{y}, ``Exploiting sports-betting market using machine learning,'' \textit{Int. J. Forecast.}, vol. 35, no. 2, pp. 783--796, 2019.
+
+\bibitem{epstein1969} E. S. Epstein, ``A scoring system for probability forecasts of ranked categories,'' \textit{J. Appl. Meteorol.}, vol. 8, no. 6, pp. 985--987, 1969.
+
+\bibitem{constantinou2012} A. C. Constantinou and N. E. Fenton, ``Solving the problem of inadequate scoring rules for assessing probabilistic football forecast models,'' \textit{J. Quant. Anal. Sports}, vol. 8, no. 1, 2012.
+
+\bibitem{brier1950} G. W. Brier, ``Verification of forecasts expressed in terms of probability,'' \textit{Mon. Weather Rev.}, vol. 78, no. 1, pp. 1--3, 1950.
+
+\bibitem{guo2017} C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, ``On calibration of modern neural networks,'' in \textit{Proc. 34th Int. Conf. Mach. Learn. (ICML)}, 2017.
+
+\bibitem{beal2021} R. Beal, S. E. Middleton, T. J. Norman, and S. D. Ramchurn, ``Combining machine learning and human experts to predict match outcomes in football: A baseline model,'' in \textit{Proc. AAAI Conf. Artif. Intell.}, vol. 35 (IAAI-21), 2021, arXiv:2012.04380.
+
+\bibitem{qwen2024} Qwen Team, ``Qwen2.5 technical report,'' arXiv:2412.15115, 2024.
+
+\bibitem{ollama} Ollama. [Online]. Available: \url{https://ollama.com}
+
+\bibitem{lundberg2017} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \textit{Adv. Neural Inf. Process. Syst.}, vol. 30, 2017.
+
+\bibitem{dubitzky2019} W. Dubitzky, P. Lopes, J. Davis, and D. Berrar, ``The Open International Soccer Database for machine learning,'' \textit{Mach. Learn.}, vol. 108, no. 1, 2019.
+
+\bibitem{hubacek2019b} O. Hub\'{a}\v{c}ek, G. \v{S}ourek, and F. \v{Z}elezn\'{y}, ``Learning to predict soccer results from relational data with gradient boosted trees,'' \textit{Mach. Learn.}, vol. 108, no. 1, 2019.
+
+\bibitem{footballdata} Football-Data.co.uk, ``Football results and betting odds data.'' [Online]. Available: \url{https://www.football-data.co.uk}
+
+\bibitem{guardian} Guardian Open Platform. [Online]. Available: \url{https://open-platform.theguardian.com}
+
+\bibitem{fpl} vaastav/Fantasy-Premier-League, historical FPL data, GitHub repository. [Online]. Available: \url{https://github.com/vaastav/Fantasy-Premier-League}
+
+\bibitem{piratings} piratings: pi-ratings for sports teams, R package, CRAN. [Online]. Available: \url{https://CRAN.R-project.org/package=piratings}
+
+\end{thebibliography}
+
+\end{document}

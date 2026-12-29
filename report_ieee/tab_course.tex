@@ -1,0 +1,34 @@
+% Table VIII: the course's model families on the fixed split
+\begin{table}[t!]
+\begin{center}
+\begin{footnotesize}
+\renewcommand{\arraystretch}{1.15}
+\renewcommand{\tabcolsep}{3.5pt}
+\caption{The course's model families on the fixed split's 750 test matches (from 1 July 2024). The always-home row is the class-frequency floor; the autoencoder feeds a classifier; both ensembles combine XGBoost, the CNN and the Bi-LSTM. The last two rows are the walk-forward logistic regression (LR) with form and ratings and the bookmakers on the same matches.}
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+Model & Acc. & Macro F1 & Draw F1 & Log-loss \\
+\hline
+Always a home win & 41.7\% & 0.196 & 0.000 & 1.081 \\
+Decision tree (depth 6) & 42.3\% & 0.363 & 0.117 & 4.271 \\
+Linear SVM ($C{=}0.1$) & 46.5\% & 0.344 & 0.000 & 1.054 \\
+RBF SVM ($C{=}10$, $\gamma{=}0.05$) & 39.3\% & 0.360 & 0.210 & 1.075 \\
+Random forest (25 trees) & 46.8\% & 0.360 & 0.019 & 1.066 \\
+Logistic regression ($C{=}0.1$) & 46.8\% & 0.373 & 0.064 & 1.060 \\
+AdaBoost (SAMME) & 43.5\% & 0.339 & 0.036 & 1.086 \\
+Gradient boosting & 44.5\% & 0.352 & 0.044 & 1.100 \\
+XGBoost & 46.5\% & 0.363 & 0.039 & 1.073 \\
+1D temporal CNN & 46.5\% & 0.377 & 0.080 & 1.053 \\
+Denoising autoencoder & 47.3\% & 0.360 & 0.010 & 1.029 \\
+Bi-LSTM with attention & 46.4\% & 0.353 & 0.010 & 1.059 \\
+Stacking ensemble & 46.7\% & 0.344 & 0.000 & 1.055 \\
+Averaging ensemble & 46.7\% & 0.356 & 0.010 & 1.049 \\
+\hline
+Walk-forward LR & 51.3\% & 0.386 & 0.000 & 1.007 \\
+Bookmakers, pre-match & 52.1\% & 0.390 & 0.000 & 0.992 \\
+\hline
+\end{tabular}
+\label{tab:course}
+\end{footnotesize}
+\end{center}
+\end{table}

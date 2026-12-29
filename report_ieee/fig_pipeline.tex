@@ -1,0 +1,50 @@
+% Fig. 1: the pipeline (drawn with TikZ, so it stays sharp at any zoom)
+\definecolor{newsfill}{HTML}{FBF3D6}\definecolor{newsline}{HTML}{B38B22}\definecolor{newsbg}{HTML}{FFFCF2}
+\definecolor{statfill}{HTML}{E7EEFC}\definecolor{statline}{HTML}{3D6CCF}\definecolor{statbg}{HTML}{F6F8FE}
+\definecolor{outfill}{HTML}{EDEDED}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1in, y=1in, font=\scriptsize,
+  box/.style={rounded corners=2pt, line width=0.6pt, align=center, minimum height=0.47in, inner sep=2pt},
+  news/.style={box, fill=newsfill, draw=newsline, text width=1.08in},
+  stat/.style={box, fill=statfill, draw=statline, text width=1.08in},
+  adj/.style={box, fill=white, draw=black, line width=0.9pt, text width=0.80in},
+  outbox/.style={box, fill=outfill, draw=black!75, line width=0.7pt, text width=0.82in},
+  arr/.style={-{Stealth[length=4.2pt, width=3.6pt]}, line width=0.6pt, draw=black!70},
+  grouplabel/.style={anchor=north west, font=\scriptsize\bfseries, inner sep=0pt}]
+  % team-news branch
+  \node[news] (g)  at (0.61, 1.50) {\textbf{Guardian}\\predicted line-ups};
+  \node[news] (t)  at (1.86, 1.50) {\textbf{Timing rule}\\published and edited\\before kickoff};
+  \node[news] (e)  at (3.11, 1.50) {\textbf{Absence extraction}\\rule parser or LLM\\(qwen2.5:3b)};
+  \node[news] (a)  at (4.36, 1.50) {\textbf{Absence Impact Score}\\minutes share over\\the last 10 matches};
+  \node[news] (f)  at (3.11, 0.83) {\textbf{FPL player minutes}};
+  % statistics branch
+  \node[stat] (r)  at (0.61, -0.18) {\textbf{Results and odds}\\football-data.co.uk};
+  \node[stat] (x)  at (1.86, -0.18) {\textbf{Form, Elo, Dixon--Coles}\\from earlier matches only};
+  \node[stat] (s)  at (4.36, -0.18) {\textbf{Statistics model}\\logistic regression,\\walk-forward by season};
+  % where they meet, and what comes out
+  \node[adj] (n)   at (5.55, 0.66) {\textbf{News adjustment}\\home-vs-away shift};
+  \node[outbox] (t2) at (6.70, 1.50) {\textbf{Test 2}\\odds movement,\\closing-line value};
+  \node[outbox] (t1) at (6.70, 0.66) {\textbf{Test 1}\\RPS with vs.\\without team news};
+  \node[outbox] (w)  at (6.70, -0.18) {\textbf{Web app}\\SHAP drivers,\\LLM brief};
+  % group frames behind the boxes
+  \begin{scope}[on background layer]
+    \draw[rounded corners=4pt, line width=0.4pt, draw=newsline!45, fill=newsbg] (0.01, 0.52) rectangle (4.96, 1.95);
+    \draw[rounded corners=4pt, line width=0.4pt, draw=statline!40, fill=statbg] (0.01, -0.48) rectangle (4.96, 0.29);
+  \end{scope}
+  \node[grouplabel, text=newsline!80!black] at (0.08, 1.90) {Team-news branch};
+  \node[grouplabel, text=statline!85!black] at (0.08, 0.24) {Statistics branch};
+  % arrows
+  \draw[arr] (g) -- (t);  \draw[arr] (t) -- (e);  \draw[arr] (e) -- (a);
+  \draw[arr] (f.east) to[out=0, in=-90] ([xshift=-0.24in]a.south);
+  \draw[arr] (r) -- (x);  \draw[arr] (x) -- (s);
+  \draw[arr] (a) -- (t2);
+  \draw[arr] ([yshift=-0.07in]a.east) to[out=0, in=90] ([xshift=-0.14in]n.north);
+  \draw[arr] (s.east) to[out=0, in=-90] ([xshift=-0.14in]n.south);
+  \draw[arr] (n) -- (t1);
+  \draw[arr] ([xshift=0.16in]n.south) to[out=-90, in=180] (w.west);
+\end{tikzpicture}
+\caption{Pipeline. The team-news branch (top) and the statistics branch (bottom) meet in the news adjustment. Every arrow uses only information available before kickoff; Test~2 also uses the bookmakers' pre-match and closing odds.}
+\label{fig:pipeline}
+\end{figure*}

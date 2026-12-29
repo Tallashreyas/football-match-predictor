@@ -1,0 +1,24 @@
+% Table VII: the team news in betting terms
+\begin{table}[t!]
+\begin{center}
+\begin{footnotesize}
+\renewcommand{\arraystretch}{1.2}
+\renewcommand{\tabcolsep}{3pt}
+\caption{Closing-line value (CLV) of backing the side with fewer absences at the average pre-match price, on the 1,049 matches with news. The gap is in regular starters for the AIS and in players for counts; ``shortened'' is the share of bets whose price shortened by kickoff. The reference backs the home side in every match.}
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+News score & Gap $\geq$ & Bets & CLV (95\% CI) & Shortened \\
+\hline
+Reference: home side & -- & 1,049 & $-$0.4\% ($-$0.8, +0.1) & 47\% \\
+Absence counts & 1 & 838 & +0.9\% (+0.4, +1.5) & 55\% \\
+AIS, LLM prompt v1 & 1 & 559 & +0.5\% ($-$0.1, +1.2) & 54\% \\
+AIS, rule-based parser & 1 & 349 & +1.7\% (+0.9, +2.6) & 62\% \\
+AIS, LLM prompt v2 & 0.5 & 639 & +1.4\% (+0.8, +2.1) & 58\% \\
+\textbf{AIS, LLM prompt v2} & \textbf{1} & \textbf{334} & \textbf{+1.8\% (+0.9, +2.6)} & \textbf{63\%} \\
+AIS, LLM prompt v2 & 1.5 & 144 & +2.4\% (+1.0, +3.6) & 68\% \\
+\hline
+\end{tabular}
+\label{tab:clv}
+\end{footnotesize}
+\end{center}
+\end{table}

@@ -1,0 +1,28 @@
+% Table II: walk-forward baselines
+\begin{table}[t!]
+\begin{center}
+\begin{footnotesize}
+\renewcommand{\arraystretch}{1.2}
+\renewcommand{\tabcolsep}{3pt}
+\caption{Walk-forward results on 1,495 test matches (2022-23 to 2025-26). The gap is the RPS difference to the bookmakers' pre-match odds on the same matches, with a 95\% bootstrap interval. LR: logistic regression; RF: random forest; GB: gradient boosting; ratings: Elo and Dixon--Coles.}
+\begin{tabular}{|l|c|c|c|}
+\hline
+Predictor & RPS & Acc. & Gap to odds (95\% CI) \\
+\hline
+Bookmakers, closing & 0.1956 & 55.2\% & $-$0.0017 ($-$0.0026, $-$0.0007) \\
+Bookmakers, pre-match & 0.1973 & 54.7\% & 0 \\
+\hline
+Dixon--Coles & 0.2030 & 52.2\% & +0.0056 (+0.0031, +0.0082) \\
+\textbf{LR, form + ratings} & \textbf{0.2037} & \textbf{53.3\%} & +0.0064 (+0.0037, +0.0089) \\
+Elo & 0.2042 & 52.9\% & +0.0069 (+0.0038, +0.0098) \\
+RF, form + ratings & 0.2045 & 52.6\% & +0.0071 (+0.0045, +0.0098) \\
+XGBoost, form + ratings & 0.2055 & 52.4\% & +0.0082 (+0.0052, +0.0111) \\
+GB, form + ratings & 0.2060 & 52.0\% & +0.0087 (+0.0056, +0.0117) \\
+LR, form only & 0.2138 & 50.7\% & +0.0165 (+0.0118, +0.0211) \\
+Class frequencies & 0.2330 & 44.4\% & +0.0357 (+0.0296, +0.0424) \\
+\hline
+\end{tabular}
+\label{tab:baselines}
+\end{footnotesize}
+\end{center}
+\end{table}

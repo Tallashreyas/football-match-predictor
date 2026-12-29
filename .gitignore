@@ -35,3 +35,6 @@ data/raw/fpl/
 data/live/
 data/processed/match_briefs.jsonl
 data/processed/robustness_llm.jsonl
+
+# Copy of the materials prepared for Google Drive (the repository already holds the originals)
+submission/

@@ -1,0 +1,23 @@
+% Table I: published results and this project
+\begin{table}[t!]
+\begin{center}
+\begin{footnotesize}
+\renewcommand{\arraystretch}{1.2}
+\renewcommand{\tabcolsep}{4pt}
+\caption{Published results and this project. The studies use different test matches, so the table shows the range rather than a ranking.}
+\begin{tabular}{|>{\raggedright\arraybackslash}p{5.55cm}|c|c|}
+\hline
+Study and test data & Acc. & RPS \\
+\hline
+2017 challenge winner: gradient-boosted trees on pi-ratings \cite{hubacek2019b}; 206 matches, many leagues & 52.4\% & 0.2063 \\
+Bookmakers' odds on the same challenge matches \cite{bunker2024} & 51.9\% & 0.2020 \\
+Best later result in that review: CatBoost on pi-ratings \cite{bunker2024} & 55.8\% & 0.1925 \\
+\hline
+This project: logistic regression with form, Elo and Dixon--Coles; 1,495 Premier League matches, 2022-23 to 2025-26 & 53.3\% & 0.2037 \\
+Bookmakers' pre-match odds on the same matches & 54.7\% & 0.1973 \\
+\hline
+\end{tabular}
+\label{tab:published}
+\end{footnotesize}
+\end{center}
+\end{table}

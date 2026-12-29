@@ -1,0 +1,25 @@
+% Table III: absence extraction
+\begin{table}[t!]
+\begin{center}
+\begin{footnotesize}
+\renewcommand{\arraystretch}{1.2}
+\renewcommand{\tabcolsep}{3pt}
+\caption{Absence extraction on the 60 labelled blocks (313 names), on the templated text and on the same news rewritten as free text. Status F1 needs the right name in the right group; out/doubtful F1 merges injured, suspended and unavailable, which the AIS weighs the same; name F1 ignores the status. 3B and 7B are qwen2.5 models; -- = not run.}
+\begin{tabular}{|l|c|ccc|c|}
+\hline
+ & Template & \multicolumn{3}{c|}{Free text} & Sec. \\
+\cline{3-5}
+Extractor & status F1 & status F1 & out/doubt. & name F1 & /block \\
+\hline
+Rule-based parser & 1.000 & 0.000 & 0.000 & 0.000 & -- \\
+3B, prompt v1 & 0.580 & -- & -- & -- & -- \\
+3B, prompt v2 & 0.985 & 0.491 & 0.673 & 0.836 & 4.6 \\
+3B, general prompt & 0.839 & 0.558 & 0.689 & 0.795 & 4.3 \\
+7B, prompt v2 & 0.995 & -- & -- & -- & 15.6 \\
+7B, general prompt & -- & \textbf{0.878} & \textbf{0.942} & \textbf{0.984} & 13.5 \\
+\hline
+\end{tabular}
+\label{tab:extraction}
+\end{footnotesize}
+\end{center}
+\end{table}

@@ -1,0 +1,20 @@
+% Table V: Test 1, the news on the results (full width)
+\begin{table*}[t!]
+\begin{center}
+\begin{footnotesize}
+\renewcommand{\arraystretch}{1.2}
+\renewcommand{\tabcolsep}{4pt}
+\caption{Test 1: change in RPS when the news shift is added to each base forecast, on the same 864 test matches (2023-24 to 2025-26). Negative is better; 95\% bootstrap intervals below each value. Every interval includes zero.}
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+Base forecast & \twoline{RPS without}{news} & \twoline{+ absence}{counts} & \twoline{+ AIS}{(rules)} & \twoline{+ AIS}{(LLM v2)} & \twoline{+ AIS}{(LLM v1)} & \twoline{+ text}{TF-IDF} \\
+\hline
+Statistics model (H1) & 0.2016 & \twoline{$-$0.0002}{($-$0.0005, +0.0002)} & \twoline{$-$0.0002}{($-$0.0006, +0.0002)} & \twoline{$-$0.0002}{($-$0.0007, +0.0003)} & \twoline{$-$0.0001}{($-$0.0010, +0.0006)} & \twoline{+0.0009}{($-$0.0004, +0.0021)} \\
+Pre-match odds (H2) & 0.1963 & \twoline{$-$0.0001}{($-$0.0003, +0.0001)} & \twoline{+0.0001}{($-$0.0002, +0.0004)} & \twoline{+0.0001}{($-$0.0003, +0.0005)} & \twoline{0.0000}{($-$0.0007, +0.0007)} & \twoline{+0.0003}{($-$0.0010, +0.0015)} \\
+Odds + statistics model & 0.1962 & \twoline{$-$0.0001}{($-$0.0003, +0.0001)} & \twoline{+0.0001}{($-$0.0004, +0.0005)} & \twoline{+0.0001}{($-$0.0005, +0.0007)} & \twoline{0.0000}{($-$0.0007, +0.0007)} & \twoline{0.0000}{($-$0.0013, +0.0013)} \\
+\hline
+\end{tabular}
+\label{tab:test1}
+\end{footnotesize}
+\end{center}
+\end{table*}

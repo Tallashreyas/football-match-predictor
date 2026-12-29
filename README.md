@@ -8,6 +8,10 @@ Impact Score**), and tests what that adds to a statistics model and to the bookm
 Everything is evaluated walk-forward by season (a model never sees the season it predicts), with strict
 rules that keep information from after kickoff out of every feature.
 
+**Course submission (FOML):** the final report is [FOML_Project_Report.pdf](FOML_Project_Report.pdf)
+(IEEE format; LaTeX source in [report_ieee/](report_ieee/)). [MATERIALS.md](MATERIALS.md) lists where the
+dataset, results and literature are, and which file holds each result in the report.
+
 ![Pipeline](assets/pipeline.png)
 
 ## What it finds
@@ -134,7 +138,8 @@ summarised in `assets/master_paradigm_comparison.png`.
 | App | `api/app.py`, `src/app_service.py`, `src/match_brief.py`, `src/live.py`, `web/` |
 | Course benchmarks (fixed split; kept for reference) | `src/train_classical_models.py`, `src/train_boosting_models.py`, `src/train_cnn_autoencoder.py`, `src/train_lstm_stacking.py`, `src/dataset_temporal.py`, `src/feature_engineering_tactical.py` |
 | Tests | `tests/` (run with `run_tests.bat`) |
-| Settings and labels | `config.yaml`, `data/labels/team_news_label_sheet.csv` |
+| Settings and labels | `config.yaml`, `data/labels/team_news_label_sheet.csv`, `data/labels/author_check_sheet.csv` (check by hand, summarised by `src/author_check.py`) |
+| Report and submission | `report_ieee/` (LaTeX), `FOML_Project_Report.pdf`, `MATERIALS.md`, `LITERATURE.md`, `data/guardian_articles.csv` |
 
 ## Limitations
 
@@ -148,8 +153,9 @@ summarised in `assets/master_paradigm_comparison.png`.
 ## Data sources and licences
 
 Results and odds from [football-data.co.uk](https://www.football-data.co.uk); team news from the
-[Guardian Open Platform](https://open-platform.theguardian.com) (article text is kept locally and not
-redistributed); player data from [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League).
+[Guardian Open Platform](https://open-platform.theguardian.com) (full article text is kept locally and not
+redistributed; `data/guardian_articles.csv` links every article, and the label sheet holds the 60 short labelled
+blocks); player data from [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League).
 Kits in the app are simple illustrations in club colours, not official designs.
 
 ## Use of AI tools
