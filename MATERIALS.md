@@ -3,6 +3,8 @@
 **Team News and Football Forecasts: An LLM-Based Absence Impact Score for the Premier League**
 Shreyas Talla (ES24BTECH11037), Dept. of Engineering Science, IIT Hyderabad
 
+Shared materials folder (Google Drive, view only): https://drive.google.com/drive/folders/1SKv_e2DTKktad2__l_Aiuy2jFiM4Y5QB
+
 | Material | Where |
 |---|---|
 | Final report | `FOML_Project_Report.pdf` (IEEE format, 7 pages); LaTeX source in `report_ieee/` |
